@@ -27,6 +27,8 @@ use windowcast_protocol::{selection, WindowId, WindowInfo};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ToplevelError {
+    #[error("the compositor session changed during window discovery")]
+    DisplayChanged,
     #[error("wayland connection error: {0}")]
     Connect(#[from] wayland_client::ConnectError),
     #[error("wayland dispatch error: {0}")]
@@ -228,6 +230,7 @@ pub fn read(
 /// private session's), lists its windows, and disconnects. With sway, each
 /// window's size is filled in from sway's IPC.
 pub fn list_windows() -> Result<Vec<WindowInfo>, ToplevelError> {
+    let generation = crate::display::generation();
     let conn = crate::display::connect()?;
     let (globals, mut queue) = registry_queue_init::<ListState>(&conn)?;
     let (toplevels, ext) = read(&conn, &globals, &mut queue)?;
@@ -242,6 +245,9 @@ pub fn list_windows() -> Result<Vec<WindowInfo>, ToplevelError> {
             )
         })
         .collect();
+    if crate::display::generation() != generation {
+        return Err(ToplevelError::DisplayChanged);
+    }
     Ok(toplevels
         .by_object
         .into_iter()
