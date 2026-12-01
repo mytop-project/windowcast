@@ -71,6 +71,10 @@ impl GrantedWindowSource {
 }
 
 impl WindowSource for GrantedWindowSource {
+    fn accepts_remote_input(&self) -> bool {
+        false
+    }
+
     fn list_windows(&self) -> Vec<WindowInfo> {
         let mut capture = self.capture.lock().expect("granted capture");
         if capture.as_mut().is_some_and(|capture| !capture.grant_alive()) {

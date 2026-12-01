@@ -189,6 +189,11 @@ pub trait WindowSource: Send + Sync + 'static {
     /// [`WindowSource::gamepads`] instead.
     fn input(&self, _event: &InputEvent, _focus: Option<WindowId>) {}
 
+    /// Whether this source allows the host to enqueue remote input events.
+    fn accepts_remote_input(&self) -> bool {
+        true
+    }
+
     /// Virtual gamepads for one session, made on its input thread when its
     /// first gamepad event arrives. `None` when this host has none.
     fn gamepads(&self) -> Option<Result<Box<dyn gamepad::GamepadSink>, String>> {
@@ -1363,6 +1368,9 @@ impl<'a> Serving<'a> {
     }
 
     fn input(&mut self, event: InputEvent) {
+        if !self.host.source.accepts_remote_input() {
+            return;
+        }
         // Only windows this session streams take input; the client cannot
         // reach any other window on the host.
         match input_window(&event) {
