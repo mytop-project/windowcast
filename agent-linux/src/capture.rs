@@ -277,8 +277,12 @@ impl Capture {
     /// and capture. A closed grant is never reopened on another display.
     pub fn granted_window(socket: UnixStream) -> Result<(WindowInfo, Self)> {
         let conn = Connection::from_socket(socket).map_err(wayland)?;
-        let capture = Self::open(conn, None, None, false)?;
-        let target = &capture.state.toplevels.by_object[&capture.target.object];
+        let mut capture = Self::open(conn, None, None, false)?;
+        if !capture.grant_alive() {
+            return Err("the compositor revoked the capture grant during startup".into());
+        }
+        let target = capture.state.toplevels.by_object.get(&capture.target.object)
+            .ok_or("the granted window closed during capture setup")?;
         let buffer = capture.back.as_ref().ok_or("no capture buffer")?;
         let window = WindowInfo {
             id: toplevels::window_id(&target.identifier),
