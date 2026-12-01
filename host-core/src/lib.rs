@@ -1468,6 +1468,8 @@ impl<'a> Serving<'a> {
             }
         } else if !self.streams.contains_key(&window) {
             refused("only a window this session streams can be put in compatibility mode")
+        } else if !self.host.source.accepts_remote_input() {
+            refused("this window source does not allow remote input")
         } else if self.decision.input == Some(false) {
             refused(
                 "compatibility mode hands the window's input to other programs, and \
