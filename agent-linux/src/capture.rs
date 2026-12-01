@@ -37,15 +37,20 @@ use crate::toplevels::{self, Toplevels};
 
 type Result<T> = std::result::Result<T, String>;
 
+#[derive(Default)]
+struct BufferConstraints {
+    size: Option<(u32, u32)>,
+    formats: Vec<wl_shm::Format>,
+}
+
 /// What the session and the frame in flight have said.
 #[derive(Default)]
 struct State {
     toplevels: Toplevels,
     /// wl_output name events, by object.
     outputs: Vec<(wl_output::WlOutput, Option<String>)>,
-    size: Option<(u32, u32)>,
-    formats: Vec<wl_shm::Format>,
-    constraints: bool,
+    pending_constraints: BufferConstraints,
+    constraints: Option<BufferConstraints>,
     stopped: bool,
     ready: bool,
     failed: Option<WEnum<ext_image_copy_capture_frame_v1::FailureReason>>,
@@ -127,14 +132,15 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
         use ext_image_copy_capture_session_v1::Event;
         match event {
             Event::BufferSize { width, height } => {
-                state.size = Some((width, height));
-                state.formats.clear();
-                state.constraints = false;
+                state.pending_constraints.size = Some((width, height));
             }
             Event::ShmFormat {
                 format: WEnum::Value(format),
-            } => state.formats.push(format),
-            Event::Done => state.constraints = true,
+            } => state.pending_constraints.formats.push(format),
+            // The protocol allows size and format events in either order.
+            Event::Done => {
+                state.constraints = Some(std::mem::take(&mut state.pending_constraints));
+            }
             Event::Stopped => state.stopped = true,
             _ => {}
         }
@@ -339,7 +345,7 @@ impl Capture {
 
     fn wait_for_constraints(&mut self) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !self.state.constraints {
+        while self.state.constraints.is_none() {
             self.require_target()?;
             if Instant::now() >= deadline {
                 return Err("the compositor sent no buffer constraints".into());
@@ -347,7 +353,12 @@ impl Capture {
             self.dispatch(Duration::from_millis(100))?;
         }
         self.require_target()?;
-        self.allocate()
+        let constraints = self
+            .state
+            .constraints
+            .take()
+            .ok_or("no buffer constraints")?;
+        self.allocate(constraints)
     }
 
     fn require_target(&self) -> Result<()> {
@@ -365,15 +376,21 @@ impl Capture {
 
     /// A buffer at the session's size in a format we read (XRGB or ARGB,
     /// both BGRA bytes in memory).
-    fn allocate(&mut self) -> Result<()> {
-        self.buffer = None;
-        let (width, height) = self.state.size.ok_or("no buffer size")?;
+    fn allocate(&mut self, constraints: BufferConstraints) -> Result<()> {
+        let (width, height) = constraints.size.ok_or("no buffer size")?;
         let format = [wl_shm::Format::Xrgb8888, wl_shm::Format::Argb8888]
             .into_iter()
-            .find(|f| self.state.formats.contains(f))
+            .find(|f| constraints.formats.contains(f))
             .ok_or("the compositor offers no 32-bit RGB shared-memory format")?;
         let (width, height) = (width as usize, height as usize);
-        let len = width * height * 4;
+        // wl_shm takes signed 32-bit sizes and strides.
+        let len = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .filter(|&bytes| bytes > 0 && bytes <= i32::MAX as usize)
+            .ok_or("the compositor's buffer size is outside wl_shm limits")?;
+        self.buffer = None;
+        self.have_picture = false;
         let fd = memfd_create("windowcast-capture", MemfdFlags::CLOEXEC)
             .map_err(|e| format!("memfd: {e}"))?;
         ftruncate(&fd, len as u64).map_err(|e| format!("memfd size: {e}"))?;
@@ -445,6 +462,9 @@ impl Capture {
         loop {
             self.require_target()?;
             if self.frame.is_none() {
+                if let Some(constraints) = self.state.constraints.take() {
+                    self.allocate(constraints)?;
+                }
                 let buffer = self.buffer.as_ref().ok_or("no buffer")?;
                 let qh = self.queue.handle();
                 let frame = self.session.create_frame(&qh, ());
@@ -474,11 +494,11 @@ impl Capture {
                     WEnum::Value(ext_image_copy_capture_frame_v1::FailureReason::Stopped) => {
                         return Err("the window went away".into())
                     }
-                    // The window was resized: new constraints follow.
+                    // A resize may already have supplied new constraints
+                    // in the same dispatch as the failed frame.
                     WEnum::Value(
                         ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints,
                     ) => {
-                        self.state.constraints = false;
                         self.have_picture = false;
                         self.wait_for_constraints()?;
                     }
