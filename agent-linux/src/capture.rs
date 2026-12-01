@@ -53,6 +53,7 @@ struct State {
     constraints: Option<BufferConstraints>,
     stopped: bool,
     ready: bool,
+    transform: Option<WEnum<wl_output::Transform>>,
     failed: Option<WEnum<ext_image_copy_capture_frame_v1::FailureReason>>,
 }
 
@@ -157,6 +158,9 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            ext_image_copy_capture_frame_v1::Event::Transform { transform } => {
+                state.transform = Some(transform);
+            }
             ext_image_copy_capture_frame_v1::Event::Ready => state.ready = true,
             ext_image_copy_capture_frame_v1::Event::Failed { reason } => {
                 state.failed = Some(reason)
@@ -511,6 +515,7 @@ impl Capture {
                         frame.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
                         frame.capture();
                         self.state.ready = false;
+                        self.state.transform = None;
                         self.state.failed = None;
                         self.frame = Some(frame);
                     } else {
@@ -538,6 +543,13 @@ impl Capture {
                 // Constraints may change in the same batch as this frame's Ready.
                 // Retry with the new buffers before exposing another picture.
                 let crop = self.pending_crop.take();
+                if self.state.constraints.is_none()
+                    && matches!(&self.cut, Cut::Window { .. })
+                    && self.state.transform != Some(WEnum::Value(wl_output::Transform::Normal))
+                {
+                    self.front_crop = None;
+                    return Err("Sway desktop crop requires an untransformed capture buffer".into());
+                }
                 if self.state.constraints.is_none()
                     && crop.is_some()
                     && self.back.as_ref().is_some_and(|buffer| {
