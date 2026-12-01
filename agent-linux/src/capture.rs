@@ -507,12 +507,16 @@ impl Capture {
             self.dispatch(left)?;
             // A close and a ready frame can both arrive in one dispatch.
             self.require_target()?;
-            if self.state.ready {
+            if std::mem::take(&mut self.state.ready) {
                 if let Some(frame) = self.frame.take() {
                     frame.destroy();
                 }
-                std::mem::swap(&mut self.front, &mut self.back);
-                return Ok(true);
+                // Constraints may change in the same batch as this frame's Ready.
+                // Retry with the new buffers before exposing another picture.
+                if self.state.constraints.is_none() {
+                    std::mem::swap(&mut self.front, &mut self.back);
+                    return Ok(true);
+                }
             }
             if let Some(reason) = self.state.failed.take() {
                 if let Some(frame) = self.frame.take() {
@@ -543,7 +547,7 @@ impl Capture {
     /// The latest picture, if one arrived (and for the desktop backend,
     /// the window's part of it).
     pub fn picture(&mut self) -> Option<Bgra<'_>> {
-        if self.require_target().is_err() {
+        if self.require_target().is_err() || self.state.constraints.is_some() {
             return None;
         }
         let buffer = self.front.as_ref()?;
