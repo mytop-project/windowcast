@@ -520,7 +520,11 @@ impl Capture {
                 tv_sec: timeout.as_secs() as _,
                 tv_nsec: timeout.subsec_nanos() as _,
             };
-            let ready = poll(&mut fds, Some(&timespec)).map_err(|e| format!("poll: {e}"))?;
+            let ready = match poll(&mut fds, Some(&timespec)) {
+                Ok(ready) => ready,
+                Err(rustix::io::Errno::INTR) => 0,
+                Err(error) => return Err(format!("poll: {error}")),
+            };
             if ready > 0 {
                 guard.read().map_err(wayland)?;
             }
