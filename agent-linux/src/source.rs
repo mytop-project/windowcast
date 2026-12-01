@@ -468,6 +468,9 @@ impl FrameSource for WindowStream {
                     return None;
                 }
             };
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
             if !(changed || keyframe || self.last_sent.elapsed() >= REFRESH) {
                 continue;
             }
