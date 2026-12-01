@@ -80,6 +80,7 @@ class MainActivity : Activity() {
     private lateinit var address: EditText
     private lateinit var pin: EditText
     private lateinit var status: TextView
+    private lateinit var inputRestriction: TextView
     /** One row per window the host listed. */
     private lateinit var list: LinearLayout
     private lateinit var surface: SurfaceView
@@ -191,7 +192,8 @@ class MainActivity : Activity() {
     private var qualityLine: String? = null
 
     private fun showStreamTitle(window: WindowInfo) {
-        title = "${window.title}: $decoderLine" + (qualityLine?.let { " | $it" } ?: "")
+        title = "${window.title}: $decoderLine" + (qualityLine?.let { " | $it" } ?: "") +
+            if (inputRestriction.visibility == View.VISIBLE) " | Remote input disabled" else ""
     }
 
     /**
@@ -234,6 +236,11 @@ class MainActivity : Activity() {
             setOnClickListener { signIns.giveUpBrowserSignIn(SignInPlan.CANCELLED) }
         }
         status = TextView(this).apply { text = "Not connected" }
+        inputRestriction = TextView(this).apply {
+            text = "Remote window input is disabled for this connection."
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
         signIns = SignInFlow(
             this, main, status, cancelBrowserSignIn, { client }, worker, signInWorker,
             ::connectAccount,
@@ -299,6 +306,7 @@ class MainActivity : Activity() {
             addView(cancelBrowserSignIn, MATCH_PARENT, WRAP_CONTENT)
             addView(sendMicrophone, MATCH_PARENT, WRAP_CONTENT)
             addView(status, MATCH_PARENT, WRAP_CONTENT)
+            addView(inputRestriction, MATCH_PARENT, WRAP_CONTENT)
             addView(refresh, MATCH_PARENT, WRAP_CONTENT)
             addView(shell, MATCH_PARENT, WRAP_CONTENT)
             addView(launchLine, MATCH_PARENT, WRAP_CONTENT)
@@ -471,6 +479,7 @@ class MainActivity : Activity() {
     ) {
         val c = client ?: return
         status.text = progress
+        inputRestriction.visibility = View.GONE
         // Windows watched beside the others belong to the session being replaced.
         floating.closeExtras(notifyHost = false)
         worker.execute {
@@ -615,7 +624,8 @@ class MainActivity : Activity() {
                             "unavailable" -> android.util.Log.i(TAG, "no private session: ${event.privateSessionReason}")
                         }
                     }
-                    if (event.remoteInputBlocked) tell("Remote window input is disabled for this connection.")
+                    inputRestriction.visibility = if (event.remoteInputBlocked) View.VISIBLE else View.GONE
+                    if (surface.visibility == View.VISIBLE) watching?.let(::showStreamTitle)
                 }
             }
 
@@ -651,6 +661,7 @@ class MainActivity : Activity() {
             override fun onClosed() {
                 main.post {
                     status.text = "Disconnected"
+                    inputRestriction.visibility = View.GONE
                     stopMicrophone()
                     floating.closeExtras(notifyHost = false)
                     stopDecoding()
