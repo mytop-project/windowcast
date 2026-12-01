@@ -6,6 +6,7 @@
 //! connection on the stream's thread.
 
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
@@ -29,7 +30,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
 };
 use windowcast_host::video::Bgra;
-use windowcast_protocol::WindowId;
+use windowcast_protocol::{selection, WindowId, WindowInfo};
 
 use crate::display;
 use crate::sway::{self, Sway};
@@ -242,7 +243,7 @@ pub struct Capture {
 /// Identity on this listing connection, pinned to the compositor generation
 /// on which it was opened. A later object or display is never substituted.
 struct Target {
-    generation: u64,
+    generation: Option<u64>,
     object: u32,
     identifier: String,
 }
@@ -258,18 +259,48 @@ fn wayland(e: impl std::fmt::Display) -> String {
 impl Capture {
     /// Captures the window `window` names.
     pub fn window(window: WindowId) -> Result<Self> {
-        Self::open(window, false)
+        let generation = display::generation();
+        let conn = display::connect().map_err(wayland)?;
+        Self::open(conn, Some(generation), Some(window), false)
     }
 
     /// Captures the output `window` is on and cuts the window out (needs
     /// sway, for where the window is).
     pub fn desktop(window: WindowId) -> Result<Self> {
-        Self::open(window, true)
-    }
-
-    fn open(window: WindowId, desktop: bool) -> Result<Self> {
         let generation = display::generation();
         let conn = display::connect().map_err(wayland)?;
+        Self::open(conn, Some(generation), Some(window), true)
+    }
+
+    /// Consumes a private Wayland socket on which the compositor grants
+    /// capture of exactly one window. Uses that socket for both discovery
+    /// and capture. A closed grant is never reopened on another display.
+    pub fn granted_window(socket: UnixStream) -> Result<(WindowInfo, Self)> {
+        let conn = Connection::from_socket(socket).map_err(wayland)?;
+        let capture = Self::open(conn, None, None, false)?;
+        let target = &capture.state.toplevels.by_object[&capture.target.object];
+        let buffer = capture.back.as_ref().ok_or("no capture buffer")?;
+        let window = WindowInfo {
+            id: toplevels::window_id(&target.identifier),
+            content: selection::classify(&target.app_id, &target.title),
+            title: target.title.clone(),
+            app_id: target.app_id.clone(),
+            width: buffer.width as u32,
+            height: buffer.height as u32,
+            focused: target.focused,
+            owner: None,
+            kind: windowcast_protocol::WindowKind::Normal,
+            position: None,
+        };
+        Ok((window, capture))
+    }
+
+    fn open(
+        conn: Connection,
+        generation: Option<u64>,
+        window: Option<WindowId>,
+        desktop: bool,
+    ) -> Result<Self> {
         let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(wayland)?;
         let qh = queue.handle();
         let list: ExtForeignToplevelListV1 = globals
@@ -295,15 +326,19 @@ impl Capture {
         for _ in 0..2 {
             queue.roundtrip(&mut state).map_err(wayland)?;
         }
-        let (object, identifier) = state
-            .toplevels
-            .by_object
-            .iter()
-            .find(|(_, t)| {
-                !t.closed && !t.identifier.is_empty() && toplevels::window_id(&t.identifier) == window
-            })
+        let mut matches = state.toplevels.by_object.iter().filter(|(_, target)| {
+            !target.closed
+                && window.is_none_or(|id| {
+                    !target.identifier.is_empty() && toplevels::window_id(&target.identifier) == id
+                })
+        });
+        let (object, identifier) = matches
+            .next()
             .map(|(object, t)| (*object, t.identifier.clone()))
             .ok_or_else(|| "no such window".to_owned())?;
+        if identifier.is_empty() || matches.next().is_some() {
+            return Err("the capture connection did not identify exactly one window".into());
+        }
 
         let (source, cut) = if desktop {
             let mut sway =
@@ -390,7 +425,7 @@ impl Capture {
     }
 
     fn require_target(&self) -> Result<()> {
-        if self.target.generation != display::generation() {
+        if self.target.generation.is_some_and(|generation| generation != display::generation()) {
             return Err("the compositor session changed".into());
         }
         let current = self.state.toplevels.by_object.get(&self.target.object);
