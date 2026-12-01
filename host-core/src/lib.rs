@@ -273,6 +273,11 @@ pub trait FrameSource: Send {
     /// sets. `None` ends the stream (the window closed).
     fn next_frame(&mut self, keyframe: bool) -> Option<EncodedFrame>;
 
+    /// Like `next_frame`, with a stop signal for backends that poll for pictures.
+    fn next_frame_until(&mut self, keyframe: bool, _stop: &AtomicBool) -> Option<EncodedFrame> {
+        self.next_frame(keyframe)
+    }
+
     /// The encoder in use, for people watching the host (e.g. "NVIDIA
     /// HEVC Encoder MFT"). Asked again whenever the picture size changes.
     fn describe(&self) -> String {
@@ -2443,7 +2448,7 @@ fn feed(
         let mut adapting = Adapting::new(feedback);
         while !stop.load(Ordering::SeqCst) {
             let keyframe = want_keyframe.swap(false, Ordering::SeqCst);
-            let Some(frame) = frames.next_frame(keyframe) else {
+            let Some(frame) = frames.next_frame_until(keyframe, &stop) else {
                 break;
             };
             if stop.load(Ordering::SeqCst) {

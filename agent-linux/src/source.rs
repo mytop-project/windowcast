@@ -449,11 +449,18 @@ impl FrameSource for WindowStream {
         self.quality = quality;
     }
 
-    fn next_frame(&mut self, mut keyframe: bool) -> Option<EncodedFrame> {
-        loop {
+    fn next_frame(&mut self, keyframe: bool) -> Option<EncodedFrame> {
+        self.next_frame_until(keyframe, &AtomicBool::new(false))
+    }
+
+    fn next_frame_until(&mut self, mut keyframe: bool, stop: &AtomicBool) -> Option<EncodedFrame> {
+        while !stop.load(Ordering::Relaxed) {
             let frame_time = Pacer::interval(fps(&self.options, &self.quality));
             // Never faster than the frame rate.
             self.pacer.wait();
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
             let changed = match self.capture.poll(frame_time) {
                 Ok(changed) => changed,
                 Err(e) => {
@@ -521,6 +528,7 @@ impl FrameSource for WindowStream {
                 }
             }
         }
+        None
     }
 }
 
