@@ -209,9 +209,11 @@ pub struct Capture {
     _source: ExtImageCaptureSourceV1,
     target: Target,
     /// The next capture target. The compositor owns its writes until Ready.
+    /// Both buffers are absent while waiting for replacement constraints.
     back: Option<Buffer>,
     /// A completed picture that is never attached to an in-flight frame.
     front: Option<Buffer>,
+    constraints_deadline: Option<Instant>,
     frame: Option<ExtImageCopyCaptureFrameV1>,
     cut: Cut,
 }
@@ -338,6 +340,7 @@ impl Capture {
             },
             back: None,
             front: None,
+            constraints_deadline: None,
             frame: None,
             cut,
         };
@@ -473,22 +476,34 @@ impl Capture {
             if self.frame.is_none() {
                 if let Some(constraints) = self.state.constraints.take() {
                     self.allocate(constraints)?;
+                    self.constraints_deadline = None;
                 }
                 if self.back.is_none() {
-                    let front = self.front.as_ref().ok_or("no buffer")?;
-                    self.back = Some(self.new_buffer(front.width, front.height, front.format)?);
+                    if let Some(front) = self.front.as_ref() {
+                        self.back = Some(self.new_buffer(front.width, front.height, front.format)?);
+                    }
                 }
-                let buffer = self.back.as_ref().ok_or("no capture buffer")?;
-                let qh = self.queue.handle();
-                let frame = self.session.create_frame(&qh, ());
-                frame.attach_buffer(&buffer.buffer);
-                frame.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
-                frame.capture();
-                self.state.ready = false;
-                self.state.failed = None;
-                self.frame = Some(frame);
+                if let Some(buffer) = self.back.as_ref() {
+                    let qh = self.queue.handle();
+                    let frame = self.session.create_frame(&qh, ());
+                    frame.attach_buffer(&buffer.buffer);
+                    frame.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
+                    frame.capture();
+                    self.state.ready = false;
+                    self.state.failed = None;
+                    self.frame = Some(frame);
+                }
             }
-            let left = deadline.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            let wake_at = if let Some(constraints_deadline) = self.constraints_deadline {
+                if now >= constraints_deadline {
+                    return Err("the compositor sent no replacement buffer constraints".into());
+                }
+                deadline.min(constraints_deadline)
+            } else {
+                deadline
+            };
+            let left = wake_at.saturating_duration_since(now);
             self.dispatch(left)?;
             // A close and a ready frame can both arrive in one dispatch.
             self.require_target()?;
@@ -513,7 +528,8 @@ impl Capture {
                         ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints,
                     ) => {
                         self.front = None;
-                        self.wait_for_constraints()?;
+                        self.back = None;
+                        self.constraints_deadline = Some(Instant::now() + Duration::from_secs(5));
                     }
                     _ => {}
                 }
