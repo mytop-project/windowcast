@@ -93,8 +93,6 @@ pub struct Injector {
     typeable: HashMap<char, (u32, bool)>,
     sway: Sway,
     start: Instant,
-    /// The window keys last went to, so it is focused only on a change.
-    focused: Option<WindowId>,
 }
 
 // Used only from the session's input thread after creation.
@@ -168,7 +166,6 @@ impl Injector {
             typeable,
             sway,
             start: Instant::now(),
-            focused: None,
         })
     }
 
@@ -184,14 +181,9 @@ impl Injector {
             .find(|w| toplevels::window_id(&w.identifier) == window)
     }
 
-    fn focus(&mut self, window: WindowId) {
-        if self.focused == Some(window) {
-            return;
-        }
-        if let Some(placed) = self.window(window) {
-            let _ = self.sway.focus(placed.con_id);
-            self.focused = Some(window);
-        }
+    fn focus(&mut self, window: WindowId) -> bool {
+        self.window(window)
+            .is_some_and(|placed| placed.focused || self.sway.focus(placed.con_id).is_ok())
     }
 
     /// Moves the pointer to (x, y), 0 to 1 across the window's picture.
@@ -283,14 +275,14 @@ impl Injector {
                 self.pointer.frame();
             }
             InputEvent::Key { keycode, pressed } => {
-                if let Some(window) = focus {
-                    self.focus(window);
+                if !focus.is_some_and(|window| self.focus(window)) {
+                    return;
                 }
                 self.key(*keycode, *pressed);
             }
             InputEvent::Text { text } => {
-                if let Some(window) = focus {
-                    self.focus(window);
+                if !focus.is_some_and(|window| self.focus(window)) {
+                    return;
                 }
                 for c in text.chars() {
                     let Some(&(code, shift)) = self.typeable.get(&c) else {
