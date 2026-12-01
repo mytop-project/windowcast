@@ -175,6 +175,7 @@ struct Buffer {
     buffer: wl_buffer::WlBuffer,
     width: usize,
     height: usize,
+    format: wl_shm::Format,
 }
 
 impl Drop for Buffer {
@@ -207,10 +208,11 @@ pub struct Capture {
     session: ExtImageCopyCaptureSessionV1,
     _source: ExtImageCaptureSourceV1,
     target: Target,
-    buffer: Option<Buffer>,
+    /// The next capture target. The compositor owns its writes until Ready.
+    back: Option<Buffer>,
+    /// A completed picture that is never attached to an in-flight frame.
+    front: Option<Buffer>,
     frame: Option<ExtImageCopyCaptureFrameV1>,
-    /// A picture is in the buffer.
-    have_picture: bool,
     cut: Cut,
 }
 
@@ -334,9 +336,9 @@ impl Capture {
                 object,
                 identifier,
             },
-            buffer: None,
+            back: None,
+            front: None,
             frame: None,
-            have_picture: false,
             cut,
         };
         capture.wait_for_constraints()?;
@@ -382,15 +384,19 @@ impl Capture {
             .into_iter()
             .find(|f| constraints.formats.contains(f))
             .ok_or("the compositor offers no 32-bit RGB shared-memory format")?;
-        let (width, height) = (width as usize, height as usize);
+        self.back = None;
+        self.front = None;
+        self.back = Some(self.new_buffer(width as usize, height as usize, format)?);
+        Ok(())
+    }
+
+    fn new_buffer(&self, width: usize, height: usize, format: wl_shm::Format) -> Result<Buffer> {
         // wl_shm takes signed 32-bit sizes and strides.
         let len = width
             .checked_mul(height)
             .and_then(|pixels| pixels.checked_mul(4))
             .filter(|&bytes| bytes > 0 && bytes <= i32::MAX as usize)
             .ok_or("the compositor's buffer size is outside wl_shm limits")?;
-        self.buffer = None;
-        self.have_picture = false;
         let fd = memfd_create("windowcast-capture", MemfdFlags::CLOEXEC)
             .map_err(|e| format!("memfd: {e}"))?;
         ftruncate(&fd, len as u64).map_err(|e| format!("memfd size: {e}"))?;
@@ -416,7 +422,7 @@ impl Capture {
             &qh,
             (),
         );
-        self.buffer = Some(Buffer {
+        Ok(Buffer {
             _fd: fd,
             map,
             len,
@@ -424,8 +430,8 @@ impl Capture {
             buffer,
             width,
             height,
-        });
-        Ok(())
+            format,
+        })
     }
 
     /// Reads and dispatches events, waiting up to `timeout` for some.
@@ -453,9 +459,8 @@ impl Capture {
     }
 
     /// Waits up to `timeout` for a new picture: true when one arrived. The
-    /// compositor completes a capture only when the window draws, so a
-    /// window that never changes after the stream starts gives no first
-    /// picture until it does (live windows draw all the time).
+    /// compositor may wait for damage after the first frame. The completed
+    /// picture remains available even while the next capture is pending.
     /// Fails when the window went away.
     pub fn poll(&mut self, timeout: Duration) -> Result<bool> {
         let deadline = Instant::now() + timeout;
@@ -465,7 +470,11 @@ impl Capture {
                 if let Some(constraints) = self.state.constraints.take() {
                     self.allocate(constraints)?;
                 }
-                let buffer = self.buffer.as_ref().ok_or("no buffer")?;
+                if self.back.is_none() {
+                    let front = self.front.as_ref().ok_or("no buffer")?;
+                    self.back = Some(self.new_buffer(front.width, front.height, front.format)?);
+                }
+                let buffer = self.back.as_ref().ok_or("no capture buffer")?;
                 let qh = self.queue.handle();
                 let frame = self.session.create_frame(&qh, ());
                 frame.attach_buffer(&buffer.buffer);
@@ -483,7 +492,7 @@ impl Capture {
                 if let Some(frame) = self.frame.take() {
                     frame.destroy();
                 }
-                self.have_picture = true;
+                std::mem::swap(&mut self.front, &mut self.back);
                 return Ok(true);
             }
             if let Some(reason) = self.state.failed.take() {
@@ -499,7 +508,7 @@ impl Capture {
                     WEnum::Value(
                         ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints,
                     ) => {
-                        self.have_picture = false;
+                        self.front = None;
                         self.wait_for_constraints()?;
                     }
                     _ => {}
@@ -515,10 +524,10 @@ impl Capture {
     /// The latest picture, if one arrived (and for the desktop backend,
     /// the window's part of it).
     pub fn picture(&mut self) -> Option<Bgra<'_>> {
-        if !self.have_picture || self.require_target().is_err() {
+        if self.require_target().is_err() {
             return None;
         }
-        let buffer = self.buffer.as_ref()?;
+        let buffer = self.front.as_ref()?;
         let data = unsafe { std::slice::from_raw_parts(buffer.map as *const u8, buffer.len) };
         let stride = buffer.width * 4;
         let (left, top, width, height) = match &mut self.cut {
