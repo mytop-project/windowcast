@@ -872,6 +872,9 @@ impl App {
                 if let Some(error) = &snapshot.error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
+                if snapshot.remote_input_blocked {
+                    ui.label("Remote window input is disabled for this connection.");
+                }
                 if snapshot.host_locked {
                     ui.colored_label(ui.visuals().warn_fg_color, LOCKED_HOST);
                 }

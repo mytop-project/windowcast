@@ -275,6 +275,7 @@ impl WindowSource for LinuxSource {
         HostState {
             // The seat's lock screen cannot be asked about.
             locked: false,
+            remote_input_blocked: false,
             private_session: if *on {
                 PrivateSession::Active
             } else if self.mode == SourceMode::VideoOnly || !self.options().private_session {

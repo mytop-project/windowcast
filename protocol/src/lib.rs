@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped on any incompatible change to the message shapes below. A peer
 /// that receives a mismatched version should refuse the session rather
 /// than guess at how to interpret an unknown wire format.
-pub const PROTOCOL_VERSION: u16 = 16;
+pub const PROTOCOL_VERSION: u16 = 17;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WindowId(pub u64);
@@ -590,6 +590,8 @@ pub struct HostState {
     /// streaming; input reaches them as window messages, which some
     /// programs ignore (docs/BACKENDS.md, "A locked host").
     pub locked: bool,
+    /// Whether this session is prohibited from sending window input.
+    pub remote_input_blocked: bool,
     /// Whether this host offers a private session, and whether one is on.
     pub private_session: PrivateSession,
 }
@@ -985,6 +987,7 @@ mod tests {
             ControlMessage::Clipboard("copied".into()),
             ControlMessage::HostState(HostState {
                 locked: true,
+                remote_input_blocked: true,
                 private_session: PrivateSession::Unavailable("Windows Home".into()),
             }),
             ControlMessage::PrivateSessionRequest {

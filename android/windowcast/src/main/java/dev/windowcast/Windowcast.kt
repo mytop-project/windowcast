@@ -84,7 +84,7 @@ sealed interface Event {
      * [privateSessionReason]), "available" ([WindowcastSession.privateSession] starts one) or
      * "active".
      */
-    data class HostState(val locked: Boolean, val privateSession: String, val privateSessionReason: String?) : Event
+    data class HostState(val locked: Boolean, val privateSession: String, val privateSessionReason: String?, val remoteInputBlocked: Boolean = false) : Event
     /** A private session did not start: why, and whether asking with the Windows password may work. */
     data class PrivateSessionRefused(val reason: String, val passwordNeeded: Boolean) : Event
     /**
@@ -150,6 +150,7 @@ sealed interface Event {
                     o.getBoolean("locked"),
                     o.optString("private_session", "off"),
                     if (o.isNull("private_session_reason")) null else o.optString("private_session_reason"),
+                    o.optBoolean("remote_input_blocked"),
                 )
                 "private_session_refused" -> PrivateSessionRefused(o.getString("reason"), o.getBoolean("password_needed"))
                 "compatibility" -> {

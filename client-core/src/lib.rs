@@ -682,6 +682,7 @@ pub enum Event {
     /// session starts.
     HostState {
         locked: bool,
+        remote_input_blocked: bool,
         private_session: String,
         private_session_reason: Option<String>,
     },
@@ -1998,6 +1999,7 @@ fn host_state_event(state: windowcast_protocol::HostState) -> Event {
     };
     Event::HostState {
         locked: state.locked,
+        remote_input_blocked: state.remote_input_blocked,
         private_session: private_session.into(),
         private_session_reason,
     }

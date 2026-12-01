@@ -319,6 +319,7 @@ impl WindowSource for WindowsSource {
     fn host_state(&self) -> HostState {
         HostState {
             locked: lock::session_locked(),
+            remote_input_blocked: false,
             private_session: self.private.state(
                 self.current
                     .read()

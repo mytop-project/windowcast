@@ -37,6 +37,7 @@ impl WindowSource for Lockable {
     fn host_state(&self) -> HostState {
         HostState {
             locked: self.locked.load(Ordering::SeqCst),
+            remote_input_blocked: false,
             private_session: match &self.private {
                 None => PrivateSession::Off,
                 Some(on) if on.load(Ordering::SeqCst) => PrivateSession::Active,

@@ -1225,6 +1225,7 @@ impl<'a> Serving<'a> {
         let host_state_guard = AbortOnDrop(tokio::spawn(push_host_state(
             Arc::clone(&host.source),
             Arc::clone(&session),
+            decision.input == Some(false),
         )));
         // Compatibility mode this client turned on ends with its session.
         let compat_guard = CompatSession {
@@ -2182,12 +2183,22 @@ async fn push_windows(
 }
 
 /// Tells the client the host's state whenever it changes; at the start
-/// only when it is not the default (an unlocked host says nothing).
-async fn push_host_state(source: Arc<dyn WindowSource>, session: Arc<Session>) {
+/// only when it differs from the default state.
+async fn push_host_state(
+    source: Arc<dyn WindowSource>,
+    session: Arc<Session>,
+    policy_blocks_input: bool,
+) {
     let mut last = HostState::default();
     loop {
         let asked = Arc::clone(&source);
-        let Ok(state) = tokio::task::spawn_blocking(move || asked.host_state()).await else {
+        let Ok(state) = tokio::task::spawn_blocking(move || {
+            let mut state = asked.host_state();
+            state.remote_input_blocked = policy_blocks_input || !asked.accepts_remote_input();
+            state
+        })
+        .await
+        else {
             return;
         };
         if state != last {

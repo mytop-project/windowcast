@@ -119,6 +119,7 @@ int64_t windowcast_session_set_clipboard(const WindowcastSession *session, const
 /* Next session event as JSON, tagged by "type": windows, stream_started,
  * stream_refused, stream_stopped, carrier_started, carrier_refused,
  * window_resized, window_focused, host_state ({"locked": bool,
+ * "remote_input_blocked": bool,
  * "private_session": "off", "unavailable", "available" or "active",
  * "private_session_reason": why it is unavailable}: the host computer was
  * locked or unlocked, its windows keep streaming; or its private session

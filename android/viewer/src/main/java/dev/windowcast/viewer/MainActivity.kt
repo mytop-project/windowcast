@@ -615,6 +615,7 @@ class MainActivity : Activity() {
                             "unavailable" -> android.util.Log.i(TAG, "no private session: ${event.privateSessionReason}")
                         }
                     }
+                    if (event.remoteInputBlocked) tell("Remote window input is disabled for this connection.")
                 }
             }
 

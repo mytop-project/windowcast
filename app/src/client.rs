@@ -104,6 +104,7 @@ struct State {
     error: Option<String>,
     /// The host said it is locked (its windows keep streaming).
     host_locked: bool,
+    remote_input_blocked: bool,
     /// The host's private session ("off", "unavailable", "available",
     /// "active") and why it is unavailable; and why one did not start.
     private_session: (String, Option<String>),
@@ -170,6 +171,7 @@ pub struct ClientSnapshot {
     /// The host is locked: its windows keep streaming, and input reaches
     /// them as window messages.
     pub host_locked: bool,
+    pub remote_input_blocked: bool,
     /// The host's private session: "off" (not offered), "unavailable"
     /// (with why), "available" or "active".
     pub private_session: (String, Option<String>),
@@ -468,6 +470,7 @@ impl ClientRole {
         state.address = Some(address.to_owned());
         state.error = None;
         state.host_locked = false;
+        state.remote_input_blocked = false;
         state.private_session = Default::default();
         state.private_refused = None;
         state.windows.clear();
@@ -586,9 +589,16 @@ impl ClientRole {
                 | Event::Cursor { .. } => {}
                 Event::HostState {
                     locked,
+                    remote_input_blocked,
                     private_session,
                     private_session_reason,
-                } => self.on_host_state(state, locked, private_session, private_session_reason),
+                } => self.on_host_state(
+                    state,
+                    locked,
+                    remote_input_blocked,
+                    private_session,
+                    private_session_reason,
+                ),
                 Event::PrivateSessionRefused {
                     reason,
                     password_needed,
@@ -614,6 +624,7 @@ impl ClientRole {
                 Event::Closed => {
                     state.session = None;
                     state.host_locked = false;
+                    state.remote_input_blocked = false;
                     let mut streams = std::mem::take(&mut state.streams);
                     state.error = Some("the host closed the session".into());
                     drop(state);
@@ -723,11 +734,13 @@ impl ClientRole {
         &self,
         mut state: MutexGuard<'_, State>,
         locked: bool,
+        remote_input_blocked: bool,
         private_session: String,
         private_session_reason: Option<String>,
     ) {
         let lock_changed = state.host_locked != locked;
         state.host_locked = locked;
+        state.remote_input_blocked = remote_input_blocked;
         if private_session == "active" {
             state.private_refused = None;
         }
@@ -1164,6 +1177,7 @@ impl ClientRole {
             connecting: state.connecting,
             error: state.error.clone(),
             host_locked: state.host_locked,
+            remote_input_blocked: state.remote_input_blocked,
             private_session: state.private_session.clone(),
             private_refused: state.private_refused.clone(),
             windows,
