@@ -77,7 +77,7 @@ const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum TransportError {
     #[error("webrtc error: {0}")]
     WebRtc(#[from] webrtc::error::Error),
-    #[error("protocol encode error: {0}")]
+    #[error("{0}")]
     Protocol(#[from] windowcast_protocol::ProtocolError),
     #[error("signaling i/o error: {0}")]
     Io(#[from] std::io::Error),

@@ -762,7 +762,7 @@ pub struct Envelope {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {
-    #[error("unsupported protocol version {found}, expected {expected}")]
+    #[error("the peer uses Windowcast protocol {found}, but this device uses {expected}. Update both to matching versions")]
     VersionMismatch { found: u16, expected: u16 },
     #[error("failed to decode message: {0}")]
     Decode(#[from] bincode::Error),

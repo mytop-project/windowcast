@@ -340,7 +340,23 @@ async fn accept_inner<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let client = read_hello(stream).await?;
+    let client = match read_hello(stream).await {
+        Err(error @ TransportError::Protocol(windowcast_protocol::ProtocolError::VersionMismatch { .. })) => {
+            // A viewer checks the version before using the other Hello fields.
+            // Report the mismatch without disclosing the host's identity.
+            let _ = write_hello(
+                stream,
+                &Hello {
+                    peer: PeerId([0; 32]),
+                    nonce: [0; 32],
+                    mode: ConnectMode::Resume,
+                },
+            )
+            .await;
+            return Err(error);
+        }
+        result => result?,
+    };
     match client.mode {
         ConnectMode::Account if credential.accounts.is_none() => {
             reject(stream, "sign-in is not open on this host").await;
