@@ -787,6 +787,7 @@ struct WindowSlot {
 
 struct Shared {
     events: Mutex<Receiver<Event>>,
+    remote_input_blocked: AtomicBool,
     slots: Mutex<HashMap<WindowId, Arc<WindowSlot>>>,
     /// Each window's sound, from its audio track's arrival to its end.
     audio: Mutex<HashMap<WindowId, Arc<Mutex<Receiver<AudioPacket>>>>>,
@@ -1038,6 +1039,7 @@ impl ClientSession {
         }
         let (event_tx, event_rx) = mpsc::channel();
         let shared = Arc::new(Shared {
+            remote_input_blocked: AtomicBool::new(false),
             events: Mutex::new(event_rx),
             slots: Mutex::new(HashMap::new()),
             audio: Mutex::new(HashMap::new()),
@@ -1514,8 +1516,12 @@ impl ClientSession {
     /// they name (one this session streams); keys, text and gamepads to the
     /// last such window. Input goes over the session whatever carries the
     /// window's picture, under the session's rules (docs/BACKENDS.md, "One
-    /// window, any carrier"), a RemoteApp window's too.
+    /// window, any carrier"), a RemoteApp window's too. Once the host reports
+    /// that input is blocked, discard input locally.
     pub fn send_input(&self, event: InputEvent) -> Result<(), ClientError> {
+        if self.shared.remote_input_blocked.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         self.send(ControlMessage::Input(event))
     }
 
@@ -2135,7 +2141,10 @@ async fn pump_events(
                 height,
             },
             ControlMessage::WindowFocused(window) => Event::WindowFocused { window: window.0 },
-            ControlMessage::HostState(state) => host_state_event(state),
+            ControlMessage::HostState(state) => {
+                shared.remote_input_blocked.store(state.remote_input_blocked, Ordering::Relaxed);
+                host_state_event(state)
+            }
             ControlMessage::PrivateSessionRefused {
                 reason,
                 password_needed,
