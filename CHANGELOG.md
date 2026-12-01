@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Linux Wayland capture handles already queued frame events without waiting for another socket wakeup and checks the frame deadline before retrying a failed capture.
+
 ## [0.39.0] - 2026-11-05
 
 ### Changed

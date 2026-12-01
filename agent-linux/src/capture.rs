@@ -436,10 +436,14 @@ impl Capture {
 
     /// Reads and dispatches events, waiting up to `timeout` for some.
     fn dispatch(&mut self, timeout: Duration) -> Result<()> {
-        self.queue
+        let dispatched = self
+            .queue
             .dispatch_pending(&mut self.state)
             .map_err(wayland)?;
         self.conn.flush().map_err(wayland)?;
+        if dispatched > 0 {
+            return Ok(());
+        }
         if let Some(guard) = self.queue.prepare_read() {
             let fd = guard.connection_fd();
             let mut fds = [PollFd::new(&fd, PollFlags::IN)];
@@ -513,7 +517,6 @@ impl Capture {
                     }
                     _ => {}
                 }
-                continue;
             }
             if Instant::now() >= deadline {
                 return Ok(false);
