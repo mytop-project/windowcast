@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Linux embedders can use `LinuxSource::window_only` to disallow desktop crop capture.
+
 ### Fixed
 - Linux Wayland capture handles already queued frame events without waiting for another socket wakeup and checks the frame deadline before retrying a failed capture.
 - When a window resize invalidates the capture buffers, Windowcast discards the old picture and waits for replacement constraints within the caller's frame timeout.

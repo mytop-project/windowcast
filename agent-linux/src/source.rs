@@ -41,6 +41,7 @@ impl Default for Options {
 }
 
 pub struct LinuxSource {
+    desktop_capture: bool,
     /// Taken by each stream when it starts.
     options: RwLock<Options>,
     /// Made on first use, on the session's input thread, for the
@@ -54,9 +55,19 @@ pub struct LinuxSource {
 impl LinuxSource {
     pub fn new(options: Options) -> Self {
         LinuxSource {
+            desktop_capture: true,
             options: RwLock::new(options),
             injector: Mutex::new(None),
             private: Mutex::new((None, false)),
+        }
+    }
+
+    /// Creates a source that captures windows through their compositor-provided
+    /// sources and never uses the desktop crop backend.
+    pub fn window_only(options: Options) -> Self {
+        Self {
+            desktop_capture: false,
+            ..Self::new(options)
         }
     }
 
@@ -86,7 +97,7 @@ impl WindowSource for LinuxSource {
         let mut backends = vec![BackendKind::Native];
         // Desktop needs Sway geometry to cut a window out of the output.
         // Other compositors can still serve the window's own capture source.
-        if Sway::connect().is_some() {
+        if self.desktop_capture && Sway::connect().is_some() {
             backends.push(BackendKind::Desktop);
         }
         backends
@@ -102,6 +113,9 @@ impl WindowSource for LinuxSource {
         window: WindowId,
         _codec: VideoCodec,
     ) -> Result<Box<dyn FrameSource>, String> {
+        if !self.desktop_capture {
+            return Err("desktop crop capture is disabled for this source".into());
+        }
         let capture = Capture::desktop(window)?;
         Ok(Box::new(WindowStream::new(capture, &self.options())))
     }
