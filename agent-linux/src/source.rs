@@ -159,6 +159,10 @@ impl LinuxSource {
 }
 
 impl WindowSource for LinuxSource {
+    fn accepts_remote_input(&self) -> bool {
+        self.mode != SourceMode::VideoOnly
+    }
+
     fn list_windows(&self) -> Vec<WindowInfo> {
         toplevels::list_windows().unwrap_or_else(|e| {
             eprintln!("failed to list windows: {e}");
