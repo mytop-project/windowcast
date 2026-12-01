@@ -37,7 +37,22 @@ windowcast is a library for streaming single application **windows** from a host
 | **Adapts to the network** | The host steps frame rate and picture size down when the link is thin and climbs back when it clears. |
 | **Away from home** | Finds a paired device off the local network with hole punching. Addresses only, never data, and no relay. |
 
-## What works today
+## Streaming from Droidtop
+
+Droidtop uses the Windowcast host embedded in Droidtop Agent and opens a
+stream in the Android viewer. Pair the desktop with Droidtop and allow the
+handheld to start games on it for remote play.
+
+| Desktop host | Droidtop integration |
+|---|---|
+| Windows | The agent starts the game and streams its window with Windows Graphics Capture and application audio with WASAPI. Host gamepad input uses ViGEmBus. |
+| Linux | In a native Mytop compositor session, the agent can share one compositor-granted window as video. This requires the agent's `granted-windowcast` feature. |
+| macOS | Pairing, library discovery, and save sync are available in the agent. Window streaming still needs a macOS capture backend and agent integration. |
+
+See the [Droidtop Agent setup guide](https://github.com/mytop-project/droidtop-agent#windowcast-support-by-platform)
+and the [Android viewer integration](docs/ANDROID-VIEWER.md).
+
+## Windowcast backend capabilities
 
 windowcast is early. The identity, pairing and protocol pieces are real and tested, and the rest is built crate by crate.
 
@@ -72,7 +87,7 @@ Other forms, with the same programs: `windowcast-linux-<arch>.tar.zst`, a single
 
 **Android:** `windowcast-viewer-<version>.apk` is the viewer, signed with the release key (another app, such as droidtop, can open a paired host in it: [docs/ANDROID-VIEWER.md](docs/ANDROID-VIEWER.md)); `windowcast-viewer-<version>-debug.apk` is a test build, and `windowcast-android-<version>.aar` is the library for embedding.
 
-To try it, run `windowcast-app --role host` on one machine and `windowcast-app --role client` on another, then enter the host's PIN in the client and pick a window.
+To try the standalone reference app, run `windowcast-app --role host` on one machine and `windowcast-app --role client` on another, then enter the host's PIN in the client and pick a window.
 
 ## How it stays safe
 
