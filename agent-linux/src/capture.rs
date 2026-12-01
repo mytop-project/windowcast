@@ -199,6 +199,21 @@ enum Cut {
     },
 }
 
+type Crop = (usize, usize, usize, usize);
+
+impl Cut {
+    fn rectangle(&mut self, width: usize, height: usize) -> Option<Crop> {
+        match self {
+            Self::Whole => Some((0, 0, width, height)),
+            Self::Window {
+                sway,
+                identifier,
+                output,
+            } => cut_rect(sway, identifier, output, width, height),
+        }
+    }
+}
+
 pub struct Capture {
     conn: Connection,
     queue: EventQueue<State>,
@@ -213,6 +228,8 @@ pub struct Capture {
     back: Option<Buffer>,
     /// A completed picture that is never attached to an in-flight frame.
     front: Option<Buffer>,
+    front_crop: Option<Crop>,
+    pending_crop: Option<Crop>,
     constraints_deadline: Option<Instant>,
     frame: Option<ExtImageCopyCaptureFrameV1>,
     cut: Cut,
@@ -340,6 +357,8 @@ impl Capture {
             },
             back: None,
             front: None,
+            front_crop: None,
+            pending_crop: None,
             constraints_deadline: None,
             frame: None,
             cut,
@@ -484,14 +503,19 @@ impl Capture {
                     }
                 }
                 if let Some(buffer) = self.back.as_ref() {
-                    let qh = self.queue.handle();
-                    let frame = self.session.create_frame(&qh, ());
-                    frame.attach_buffer(&buffer.buffer);
-                    frame.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
-                    frame.capture();
-                    self.state.ready = false;
-                    self.state.failed = None;
-                    self.frame = Some(frame);
+                    self.pending_crop = self.cut.rectangle(buffer.width, buffer.height);
+                    if self.pending_crop.is_some() {
+                        let qh = self.queue.handle();
+                        let frame = self.session.create_frame(&qh, ());
+                        frame.attach_buffer(&buffer.buffer);
+                        frame.damage_buffer(0, 0, buffer.width as i32, buffer.height as i32);
+                        frame.capture();
+                        self.state.ready = false;
+                        self.state.failed = None;
+                        self.frame = Some(frame);
+                    } else {
+                        self.front_crop = None;
+                    }
                 }
             }
             let now = Instant::now();
@@ -513,10 +537,18 @@ impl Capture {
                 }
                 // Constraints may change in the same batch as this frame's Ready.
                 // Retry with the new buffers before exposing another picture.
-                if self.state.constraints.is_none() {
+                let crop = self.pending_crop.take();
+                if self.state.constraints.is_none()
+                    && crop.is_some()
+                    && self.back.as_ref().is_some_and(|buffer| {
+                        self.cut.rectangle(buffer.width, buffer.height) == crop
+                    })
+                {
                     std::mem::swap(&mut self.front, &mut self.back);
+                    self.front_crop = crop;
                     return Ok(true);
                 }
+                self.front_crop = None;
             }
             if let Some(reason) = self.state.failed.take() {
                 if let Some(frame) = self.frame.take() {
@@ -553,14 +585,11 @@ impl Capture {
         let buffer = self.front.as_ref()?;
         let data = unsafe { std::slice::from_raw_parts(buffer.map as *const u8, buffer.len) };
         let stride = buffer.width * 4;
-        let (left, top, width, height) = match &mut self.cut {
-            Cut::Whole => (0, 0, buffer.width, buffer.height),
-            Cut::Window {
-                sway,
-                identifier,
-                output,
-            } => cut_rect(sway, identifier, output, buffer.width, buffer.height)?,
-        };
+        let (left, top, width, height) = self.front_crop?;
+        if self.cut.rectangle(buffer.width, buffer.height) != self.front_crop {
+            self.front_crop = None;
+            return None;
+        }
         Some(Bgra {
             data: &data[top * stride + left * 4..],
             width,
@@ -578,12 +607,12 @@ fn cut_rect(
     output: &str,
     width: usize,
     height: usize,
-) -> Option<(usize, usize, usize, usize)> {
+) -> Option<Crop> {
     let window = sway
         .windows()
         .ok()?
         .into_iter()
-        .find(|w| w.identifier == identifier)?;
+        .find(|w| w.identifier == identifier && w.output == output)?;
     let screen: sway::Rect = sway
         .outputs()
         .ok()?
@@ -596,14 +625,16 @@ fn cut_rect(
     let scale_x = width as f64 / f64::from(screen.width);
     let scale_y = height as f64 / f64::from(screen.height);
     let clamp = |v: f64, limit: usize| (v.max(0.0) as usize).min(limit);
-    let left = clamp(f64::from(window.rect.x - screen.x) * scale_x, width);
-    let top = clamp(f64::from(window.rect.y - screen.y) * scale_y, height);
+    let x = f64::from(window.rect.x) - f64::from(screen.x);
+    let y = f64::from(window.rect.y) - f64::from(screen.y);
+    let left = clamp(x * scale_x, width);
+    let top = clamp(y * scale_y, height);
     let right = clamp(
-        f64::from(window.rect.x + window.rect.width - screen.x) * scale_x,
+        (x + f64::from(window.rect.width)) * scale_x,
         width,
     );
     let bottom = clamp(
-        f64::from(window.rect.y + window.rect.height - screen.y) * scale_y,
+        (y + f64::from(window.rect.height)) * scale_y,
         height,
     );
     (right >= left + 2 && bottom >= top + 2).then(|| (left, top, right - left, bottom - top))
