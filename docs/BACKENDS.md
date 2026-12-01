@@ -76,6 +76,11 @@ over it and keyed from it.
 | `Rdp` | text-heavy windows: editors, terminals, documents | its own connection; sharp text at low bandwidth | built (#111): a session hands the window to an RDP server started for that stream (see below); clients get RGBA pictures |
 | `Vnc` | anything else that only speaks VNC | its own connection | seam only (#111) |
 
+On Linux, the agent selects the Desktop backend only when it can connect to
+Sway IPC. Other compositors can serve Native window capture if they expose
+the required protocols to the agent. A capture ends when its toplevel closes
+or the agent switches between the login desktop and the private compositor.
+
 Video tracks carry H.264, H.265 or AV1, chosen per track: the client lists
 what it decodes in hardware, most preferred first, and the host picks the
 first it can produce (for passthrough, the codec the media already is).

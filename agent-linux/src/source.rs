@@ -16,6 +16,7 @@ use crate::capture::Capture;
 use crate::display;
 use crate::input::Injector;
 use crate::private::{self, Headless};
+use crate::sway::Sway;
 use crate::toplevels;
 
 /// Agent options, from the command line.
@@ -82,7 +83,13 @@ impl WindowSource for LinuxSource {
     }
 
     fn backends(&self) -> Vec<BackendKind> {
-        vec![BackendKind::Native, BackendKind::Desktop]
+        let mut backends = vec![BackendKind::Native];
+        // Desktop needs Sway geometry to cut a window out of the output.
+        // Other compositors can still serve the window's own capture source.
+        if Sway::connect().is_some() {
+            backends.push(BackendKind::Desktop);
+        }
+        backends
     }
 
     fn open(&self, window: WindowId, _codec: VideoCodec) -> Result<Box<dyn FrameSource>, String> {

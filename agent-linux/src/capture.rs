@@ -31,6 +31,7 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 use windowcast_host::video::Bgra;
 use windowcast_protocol::WindowId;
 
+use crate::display;
 use crate::sway::{self, Sway};
 use crate::toplevels::{self, Toplevels};
 
@@ -196,13 +197,23 @@ pub struct Capture {
     queue: EventQueue<State>,
     state: State,
     shm: wl_shm::WlShm,
+    _list: ExtForeignToplevelListV1,
     session: ExtImageCopyCaptureSessionV1,
     _source: ExtImageCaptureSourceV1,
+    target: Target,
     buffer: Option<Buffer>,
     frame: Option<ExtImageCopyCaptureFrameV1>,
     /// A picture is in the buffer.
     have_picture: bool,
     cut: Cut,
+}
+
+/// Identity on this listing connection, pinned to the compositor generation
+/// on which it was opened. A later object or display is never substituted.
+struct Target {
+    generation: u64,
+    object: u32,
+    identifier: String,
 }
 
 // The connection and its objects are only used from the stream's thread
@@ -226,10 +237,11 @@ impl Capture {
     }
 
     fn open(window: WindowId, desktop: bool) -> Result<Self> {
-        let conn = crate::display::connect().map_err(wayland)?;
+        let generation = display::generation();
+        let conn = display::connect().map_err(wayland)?;
         let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(wayland)?;
         let qh = queue.handle();
-        let _list: ExtForeignToplevelListV1 = globals
+        let list: ExtForeignToplevelListV1 = globals
             .bind(&qh, 1..=1, ())
             .map_err(|_| "the compositor has no ext_foreign_toplevel_list_v1".to_owned())?;
         let manager: ExtImageCopyCaptureManagerV1 = globals
@@ -256,7 +268,9 @@ impl Capture {
             .toplevels
             .by_object
             .iter()
-            .find(|(_, t)| !t.closed && toplevels::window_id(&t.identifier) == window)
+            .find(|(_, t)| {
+                !t.closed && !t.identifier.is_empty() && toplevels::window_id(&t.identifier) == window
+            })
             .map(|(object, t)| (*object, t.identifier.clone()))
             .ok_or_else(|| "no such window".to_owned())?;
 
@@ -283,7 +297,7 @@ impl Capture {
                 sources.create_source(&output, &qh, ()),
                 Cut::Window {
                     sway,
-                    identifier,
+                    identifier: identifier.clone(),
                     output: placed.output,
                 },
             )
@@ -306,8 +320,14 @@ impl Capture {
             queue,
             state,
             shm,
+            _list: list,
             session,
             _source: source,
+            target: Target {
+                generation,
+                object,
+                identifier,
+            },
             buffer: None,
             frame: None,
             have_picture: false,
@@ -320,15 +340,27 @@ impl Capture {
     fn wait_for_constraints(&mut self) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !self.state.constraints {
-            if self.state.stopped {
-                return Err("the window went away".into());
-            }
+            self.require_target()?;
             if Instant::now() >= deadline {
                 return Err("the compositor sent no buffer constraints".into());
             }
             self.dispatch(Duration::from_millis(100))?;
         }
+        self.require_target()?;
         self.allocate()
+    }
+
+    fn require_target(&self) -> Result<()> {
+        if self.target.generation != display::generation() {
+            return Err("the compositor session changed".into());
+        }
+        let current = self.state.toplevels.by_object.get(&self.target.object);
+        if self.state.stopped
+            || !current.is_some_and(|t| !t.closed && t.identifier == self.target.identifier)
+        {
+            return Err("the window went away".into());
+        }
+        Ok(())
     }
 
     /// A buffer at the session's size in a format we read (XRGB or ARGB,
@@ -411,9 +443,7 @@ impl Capture {
     pub fn poll(&mut self, timeout: Duration) -> Result<bool> {
         let deadline = Instant::now() + timeout;
         loop {
-            if self.state.stopped {
-                return Err("the window went away".into());
-            }
+            self.require_target()?;
             if self.frame.is_none() {
                 let buffer = self.buffer.as_ref().ok_or("no buffer")?;
                 let qh = self.queue.handle();
@@ -427,6 +457,8 @@ impl Capture {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             self.dispatch(left)?;
+            // A close and a ready frame can both arrive in one dispatch.
+            self.require_target()?;
             if self.state.ready {
                 if let Some(frame) = self.frame.take() {
                     frame.destroy();
@@ -463,7 +495,7 @@ impl Capture {
     /// The latest picture, if one arrived (and for the desktop backend,
     /// the window's part of it).
     pub fn picture(&mut self) -> Option<Bgra<'_>> {
-        if !self.have_picture {
+        if !self.have_picture || self.require_target().is_err() {
             return None;
         }
         let buffer = self.buffer.as_ref()?;
