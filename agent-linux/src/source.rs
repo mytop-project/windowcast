@@ -40,8 +40,15 @@ impl Default for Options {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum SourceMode {
+    Full,
+    WindowOnly,
+    VideoOnly,
+}
+
 pub struct LinuxSource {
-    desktop_capture: bool,
+    mode: SourceMode,
     /// Taken by each stream when it starts.
     options: RwLock<Options>,
     /// Made on first use, on the session's input thread, for the
@@ -55,7 +62,7 @@ pub struct LinuxSource {
 impl LinuxSource {
     pub fn new(options: Options) -> Self {
         LinuxSource {
-            desktop_capture: true,
+            mode: SourceMode::Full,
             options: RwLock::new(options),
             injector: Mutex::new(None),
             private: Mutex::new((None, false)),
@@ -66,7 +73,16 @@ impl LinuxSource {
     /// sources and never uses the desktop crop backend.
     pub fn window_only(options: Options) -> Self {
         Self {
-            desktop_capture: false,
+            mode: SourceMode::WindowOnly,
+            ..Self::new(options)
+        }
+    }
+
+    /// Creates a per-window video source without audio, input, or remote
+    /// session switching. The host still decides which windows each peer can see.
+    pub fn video_only(options: Options) -> Self {
+        Self {
+            mode: SourceMode::VideoOnly,
             ..Self::new(options)
         }
     }
@@ -97,7 +113,7 @@ impl WindowSource for LinuxSource {
         let mut backends = vec![BackendKind::Native];
         // Desktop needs Sway geometry to cut a window out of the output.
         // Other compositors can still serve the window's own capture source.
-        if self.desktop_capture && Sway::connect().is_some() {
+        if self.mode == SourceMode::Full && Sway::connect().is_some() {
             backends.push(BackendKind::Desktop);
         }
         backends
@@ -113,7 +129,7 @@ impl WindowSource for LinuxSource {
         window: WindowId,
         _codec: VideoCodec,
     ) -> Result<Box<dyn FrameSource>, String> {
-        if !self.desktop_capture {
+        if self.mode != SourceMode::Full {
             return Err("desktop crop capture is disabled for this source".into());
         }
         let capture = Capture::desktop(window)?;
@@ -124,6 +140,9 @@ impl WindowSource for LinuxSource {
         &self,
         window: WindowId,
     ) -> Option<Result<Box<dyn windowcast_host::audio::AudioSource>, String>> {
+        if self.mode == SourceMode::VideoOnly {
+            return None;
+        }
         Some(crate::audio::WindowAudio::open(window).map(|audio| Box::new(audio) as _))
     }
 
@@ -145,14 +164,23 @@ impl WindowSource for LinuxSource {
     fn microphone(
         &self,
     ) -> Option<Result<Box<dyn windowcast_host::audio::MicrophoneSink>, String>> {
+        if self.mode == SourceMode::VideoOnly {
+            return None;
+        }
         Some(crate::microphone::LinuxMicrophone::open().map(|mic| Box::new(mic) as _))
     }
 
     fn gamepads(&self) -> Option<Result<Box<dyn windowcast_host::gamepad::GamepadSink>, String>> {
+        if self.mode == SourceMode::VideoOnly {
+            return None;
+        }
         Some(crate::gamepad::LinuxPads::open().map(|pads| Box::new(pads) as _))
     }
 
     fn input(&self, event: &InputEvent, focus: Option<WindowId>) {
+        if self.mode == SourceMode::VideoOnly {
+            return;
+        }
         let mut injector = self.injector.lock().expect("injector");
         // Made again, here on the input thread, after the compositor served
         // changed (a private session started or ended).
@@ -188,7 +216,7 @@ impl WindowSource for LinuxSource {
             locked: false,
             private_session: if *on {
                 PrivateSession::Active
-            } else if !self.options().private_session {
+            } else if self.mode == SourceMode::VideoOnly || !self.options().private_session {
                 PrivateSession::Off
             } else {
                 match private::available() {
@@ -204,6 +232,11 @@ impl WindowSource for LinuxSource {
         start: bool,
         _password: Option<&str>,
     ) -> Result<(), windowcast_host::PrivateRefusal> {
+        if self.mode == SourceMode::VideoOnly {
+            return Err(windowcast_host::PrivateRefusal::new(
+                "This host does not offer a private session.",
+            ));
+        }
         let mut private = self.private.lock().expect("private session");
         let (headless, on) = &mut *private;
         if !start {
