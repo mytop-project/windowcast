@@ -1071,6 +1071,8 @@ struct Guards<'a> {
 /// One admitted client's session: what the host keeps for it, and a method
 /// for each message it can send.
 struct Serving<'a> {
+    // Revoke queued input before releasing the streams and private compositor.
+    input: SessionInput,
     host: &'a Arc<Host>,
     session: Arc<Session>,
     peer: PeerId,
@@ -1081,7 +1083,6 @@ struct Serving<'a> {
     streams: std::collections::HashMap<WindowId, WindowStreams>,
     /// The window the client's input is going to.
     focus: Option<WindowId>,
-    input: std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
     clipboard: Arc<std::sync::Mutex<Option<String>>>,
     /// The window list as last sent; `None` until the client asks for it.
     listed: Arc<tokio::sync::Mutex<Option<Vec<WindowInfo>>>>,
@@ -1194,7 +1195,7 @@ impl<'a> Serving<'a> {
             },
         );
         let streams = std::collections::HashMap::<WindowId, WindowStreams>::new();
-        let input = deliver_input(Arc::clone(&host.source));
+        let input = SessionInput::new(Arc::clone(&host.source));
         let clipboard = Arc::new(std::sync::Mutex::new(None::<String>));
         let clipboard_task = tokio::spawn(share_clipboard(
             Arc::clone(&host.source),
@@ -1370,7 +1371,7 @@ impl<'a> Serving<'a> {
             None if self.focus.is_none_or(|f| !self.streams.contains_key(&f)) => return,
             None => {}
         }
-        let _ = self.input.send((event, self.focus));
+        let _ = self.input.sender.send((event, self.focus));
     }
 
     async fn list_windows(&mut self) -> Result<(), TransportError> {
@@ -1804,10 +1805,41 @@ pub fn deliver_input(
     deliver_input_joinable(source).0
 }
 
+/// The control channel's authority. Dropping it cancels input that is still
+/// queued, while the worker releases any controls it already delivered.
+struct SessionInput {
+    sender: std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
+    revoked: Arc<AtomicBool>,
+}
+
+impl SessionInput {
+    fn new(source: Arc<dyn WindowSource>) -> Self {
+        let revoked = Arc::new(AtomicBool::new(false));
+        let (sender, _) = spawn_input_worker(source, Some(Arc::clone(&revoked)));
+        Self { sender, revoked }
+    }
+}
+
+impl Drop for SessionInput {
+    fn drop(&mut self) {
+        self.revoked.store(true, Ordering::Release);
+    }
+}
+
 /// [`deliver_input`] with the delivering thread, which ends once the sender
 /// is dropped and everything still held has been released.
 fn deliver_input_joinable(
     source: Arc<dyn WindowSource>,
+) -> (
+    std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
+    std::thread::JoinHandle<()>,
+) {
+    spawn_input_worker(source, None)
+}
+
+fn spawn_input_worker(
+    source: Arc<dyn WindowSource>,
+    revoked: Option<Arc<AtomicBool>>,
 ) -> (
     std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
     std::thread::JoinHandle<()>,
@@ -1820,6 +1852,12 @@ fn deliver_input_joinable(
         let mut no_pads = false;
         let mut held = HeldInput::default();
         for (event, focus) in rx {
+            if revoked
+                .as_ref()
+                .is_some_and(|revoked| revoked.load(Ordering::Acquire))
+            {
+                break;
+            }
             held.track(&event, focus);
             match event {
                 InputEvent::Gamepad { pad, state } if pad < gamepad::MAX_PADS => {
@@ -1846,8 +1884,8 @@ fn deliver_input_joinable(
                 event => source.input(&event, focus),
             }
         }
-        // The client is gone (the sender was dropped, closing `rx`); a key, mouse button
-        // or touch it left pressed would otherwise stay down on the host indefinitely.
+        // Release only what was delivered. A client that disappears with
+        // controls held must not leave those controls pressed on the host.
         for (event, focus) in held.release() {
             source.input(&event, focus);
         }
