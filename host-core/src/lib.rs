@@ -1283,6 +1283,7 @@ impl<'a> Serving<'a> {
         match message {
             ControlMessage::Input(_) if self.decision.input == Some(false) => {}
             ControlMessage::Input(event) => self.input(event),
+            ControlMessage::Clipboard(_) if !self.host.source.accepts_remote_input() => {}
             ControlMessage::Clipboard(text) => {
                 *self.clipboard.lock().expect("clipboard") = Some(text.clone());
                 let source = Arc::clone(&self.host.source);
