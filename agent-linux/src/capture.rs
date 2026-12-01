@@ -295,6 +295,10 @@ impl Capture {
         Ok((window, capture))
     }
 
+    pub(crate) fn grant_alive(&mut self) -> bool {
+        self.dispatch(Duration::ZERO).is_ok() && self.require_target().is_ok()
+    }
+
     fn open(
         conn: Connection,
         generation: Option<u64>,

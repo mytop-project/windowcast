@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linux embedders can use `LinuxSource::window_only` to disallow desktop crop capture.
 - Linux embedders can use `LinuxSource::video_only` for per-window video without audio, remote input, or remote session switching.
 - Linux embedders can open a single compositor-granted capture over a private Wayland socket without a second connection.
+- `GrantedWindowSource` serves one video stream from a private compositor grant through the embeddable host API.
 
 ### Fixed
 - Linux Wayland capture handles already queued frame events without waiting for another socket wakeup and checks the frame deadline before retrying a failed capture.

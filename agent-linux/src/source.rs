@@ -2,7 +2,9 @@
 //! window a capture (`capture.rs`) plus OpenH264 on the stream's own
 //! thread, and input through virtual devices (`input.rs`).
 
-use std::sync::{Mutex, RwLock};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use windowcast_host::quality::Quality;
@@ -45,6 +47,61 @@ enum SourceMode {
     Full,
     WindowOnly,
     VideoOnly,
+}
+
+/// One compositor-approved window and one encoded stream. Opening the
+/// stream consumes the grant. To share again, request a new socket.
+pub struct GrantedWindowSource {
+    window: WindowInfo,
+    capture: Mutex<Option<Capture>>,
+    alive: Arc<AtomicBool>,
+    options: Options,
+}
+
+impl GrantedWindowSource {
+    pub fn from_socket(socket: UnixStream, options: Options) -> Result<Self, String> {
+        let (window, capture) = Capture::granted_window(socket)?;
+        Ok(Self {
+            window,
+            capture: Mutex::new(Some(capture)),
+            alive: Arc::new(AtomicBool::new(true)),
+            options,
+        })
+    }
+}
+
+impl WindowSource for GrantedWindowSource {
+    fn list_windows(&self) -> Vec<WindowInfo> {
+        let mut capture = self.capture.lock().expect("granted capture");
+        if capture.as_mut().is_some_and(|capture| !capture.grant_alive()) {
+            *capture = None;
+            self.alive.store(false, Ordering::Release);
+        }
+        if self.alive.load(Ordering::Acquire) {
+            vec![self.window.clone()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn encoders(&self) -> Vec<VideoCodec> {
+        vec![VideoCodec::H264]
+    }
+
+    fn open(&self, window: WindowId, codec: VideoCodec) -> Result<Box<dyn FrameSource>, String> {
+        if window != self.window.id || codec != VideoCodec::H264 {
+            return Err("the grant does not permit that window or codec".into());
+        }
+        let mut capture = self.capture.lock().expect("granted capture");
+        let mut capture = capture.take().ok_or("the capture grant has already been used or revoked")?;
+        if !capture.grant_alive() {
+            self.alive.store(false, Ordering::Release);
+            return Err("the compositor revoked the capture grant".into());
+        }
+        let mut stream = WindowStream::new(capture, &self.options);
+        stream.grant_alive = Some(Arc::clone(&self.alive));
+        Ok(Box::new(stream))
+    }
 }
 
 pub struct LinuxSource {
@@ -314,6 +371,7 @@ fn copy_picture(picture: &video::Bgra<'_>) -> windowcast_host::Picture {
 
 struct WindowStream {
     capture: Capture,
+    grant_alive: Option<Arc<AtomicBool>>,
     options: Options,
     encoder: Option<OpenH264>,
     size: (usize, usize),
@@ -331,6 +389,7 @@ impl WindowStream {
     fn new(capture: Capture, options: &Options) -> Self {
         WindowStream {
             capture,
+            grant_alive: None,
             options: options.clone(),
             encoder: None,
             size: (0, 0),
@@ -339,6 +398,14 @@ impl WindowStream {
             quality: Quality::default(),
             rate: (0, 0),
             scaled: Vec::new(),
+        }
+    }
+}
+
+impl Drop for WindowStream {
+    fn drop(&mut self) {
+        if let Some(alive) = &self.grant_alive {
+            alive.store(false, Ordering::Release);
         }
     }
 }

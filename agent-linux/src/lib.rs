@@ -20,4 +20,4 @@ mod source;
 pub mod sway;
 pub mod toplevels;
 
-pub use source::{LinuxSource, Options};
+pub use source::{GrantedWindowSource, LinuxSource, Options};
