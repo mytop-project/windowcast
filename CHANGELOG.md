@@ -12,8 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linux embedders can use `LinuxSource::video_only` for per-window video without audio, remote input, or remote session switching.
 - Linux embedders can open a single compositor-granted capture over a private Wayland socket without a second connection.
 - `GrantedWindowSource` serves one video stream from a private compositor grant through the embeddable host API.
+- Desktop and Android viewers show when the host or session policy blocks remote window input. The shared client stops sending window input after that report.
+
+### Changed
+- The host-state message uses protocol 17. Hosts and viewers require matching protocol versions. Update embedded hosts such as Droidtop Agent together with their viewers, including Droidtop's pinned Android library.
 
 ### Fixed
+- An updated host sends its protocol version when a viewer connects with a mismatched version, so the viewer can explain why it could not connect.
+- Linux capture releases a one-use window grant when the viewer stops while capture is still waiting for the first frame. A signal interrupting a Wayland poll no longer revokes the grant.
 - Linux Wayland capture handles already queued frame events without waiting for another socket wakeup and checks the frame deadline before retrying a failed capture.
 - When a window resize invalidates the capture buffers, Windowcast discards the old picture and waits for replacement constraints within the caller's frame timeout.
 - Linux capture stops publishing old pictures as soon as it receives a new buffer constraint batch.
