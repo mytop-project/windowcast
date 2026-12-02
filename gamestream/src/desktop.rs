@@ -335,7 +335,14 @@ impl Desktop {
         self.audio_received.load(Ordering::Relaxed)
     }
 
-    pub fn audio_error(&self) -> Option<String> {
+    pub fn audio_error(&mut self) -> Option<String> {
+        if let Some(player) = &mut self.audio {
+            match player.0.try_wait() {
+                Ok(Some(status)) => return Some(format!("PipeWire player exited with {status}")),
+                Err(error) => return Some(format!("Could not check PipeWire player: {error}")),
+                Ok(None) => {}
+            }
+        }
         self.audio_error.lock().expect("audio status").clone()
     }
 

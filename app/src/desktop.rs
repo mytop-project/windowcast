@@ -372,7 +372,7 @@ impl View {
             } else if self.texture.is_none() {
                 ui.label("Waiting for the first picture…");
             }
-            if let Some(desktop) = &self.desktop {
+            if let Some(desktop) = &mut self.desktop {
                 if let Some(error) = desktop.audio_error() {
                     ui.label(format!("Audio unavailable: {error}"));
                 } else if !desktop.requirements().audio {
@@ -381,7 +381,7 @@ impl View {
                     ui.label(if self.muted {
                         "Audio muted"
                     } else if desktop.audio_received() {
-                        "Audio received by playback"
+                        "Audio sent to PipeWire"
                     } else {
                         "Waiting for desktop audio…"
                     });

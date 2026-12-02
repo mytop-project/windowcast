@@ -231,8 +231,8 @@ impl DesktopSession {
             .is_some_and(|active| active.audio_received())
     }
 
-    pub fn audio_error(&self) -> Option<String> {
-        self.active.as_ref().and_then(|active| active.audio_error())
+    pub fn audio_error(&mut self) -> Option<String> {
+        self.active.as_mut().and_then(|active| active.audio_error())
     }
 
     pub fn ended(&self) -> bool {
@@ -281,7 +281,7 @@ trait ActiveAdapter: Send {
     fn next_picture(&mut self) -> Result<Option<Picture>, String>;
     fn input(&mut self, event: DesktopInput);
     fn set_muted(&self, muted: bool);
-    fn audio_error(&self) -> Option<String>;
+    fn audio_error(&mut self) -> Option<String>;
     fn audio_received(&self) -> bool;
     fn ended(&self) -> bool;
     fn release_input(&mut self);
@@ -345,7 +345,7 @@ impl ActiveAdapter for Desktop {
         Desktop::audio_received(self)
     }
 
-    fn audio_error(&self) -> Option<String> {
+    fn audio_error(&mut self) -> Option<String> {
         Desktop::audio_error(self)
     }
 
@@ -441,7 +441,7 @@ mod tests {
             false
         }
 
-        fn audio_error(&self) -> Option<String> {
+        fn audio_error(&mut self) -> Option<String> {
             None
         }
 
