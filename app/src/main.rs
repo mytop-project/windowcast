@@ -31,6 +31,7 @@ mod config;
 mod gui;
 mod host;
 mod platform;
+mod reconnect;
 mod secure_screen;
 mod terminal;
 
