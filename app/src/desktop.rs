@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Event, Key, PointerButton as LocalButton};
 use windowcast_client::desktop::{
-    Backend, DesktopInput as Input, DesktopSession, Preference, Requirements,
+    Backend, DesktopInput as Input, DesktopSession, PictureFormat, Preference, Requirements,
 };
 use windowcast_protocol::PointerButton;
 
@@ -335,7 +335,11 @@ impl View {
                     self.release();
                     if let Some(desktop) = &self.desktop {
                         let selected = desktop.selection();
-                        ui.strong(format!("{} · {:?}", selected.backend, selected.codec));
+                        let picture_format = match selected.picture_format {
+                            PictureFormat::Encoded(codec) => format!("{codec:?}"),
+                            PictureFormat::Framebuffer => "Framebuffer".into(),
+                        };
+                        ui.strong(format!("{} · {picture_format}", selected.backend));
                         ui.label(selected.reason);
                         if let Some(texture) = &self.texture {
                             let [width, height] = texture.size();

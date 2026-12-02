@@ -37,9 +37,16 @@ pub enum DesktopInput {
     },
 }
 
+/// The selected adapter's picture format, independent of its transport.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PictureFormat {
+    Encoded(VideoCodec),
+    Framebuffer,
+}
+
 pub struct Selection {
     pub backend: Backend,
-    pub codec: VideoCodec,
+    pub picture_format: PictureFormat,
     pub reason: &'static str,
 }
 
@@ -133,7 +140,7 @@ impl DesktopSession {
             index,
             Selection {
                 backend,
-                codec: targets[index].codec(),
+                picture_format: targets[index].picture_format(),
                 reason,
             },
         ))
@@ -234,7 +241,7 @@ type PendingOpen = Box<dyn FnOnce() -> Result<Box<dyn ActiveAdapter>, String> + 
 
 trait PreparedAdapter: Send {
     fn capabilities(&self) -> Candidate;
-    fn codec(&self) -> VideoCodec;
+    fn picture_format(&self) -> PictureFormat;
     /// Recheck the pinned endpoint without enrolling or authenticating a new identity.
     fn reverify(&mut self) -> Result<(), String>;
     fn prepare_open(&self, required: Requirements) -> Result<PendingOpen, String>;
@@ -262,8 +269,8 @@ impl PreparedAdapter for PreparedDesktop {
         }
     }
 
-    fn codec(&self) -> VideoCodec {
-        VideoCodec::H264
+    fn picture_format(&self) -> PictureFormat {
+        PictureFormat::Encoded(VideoCodec::H264)
     }
 
     fn reverify(&mut self) -> Result<(), String> {
@@ -348,8 +355,12 @@ mod tests {
             }
         }
 
-        fn codec(&self) -> VideoCodec {
-            VideoCodec::H264
+        fn picture_format(&self) -> PictureFormat {
+            if self.1 == Backend::Vnc {
+                PictureFormat::Framebuffer
+            } else {
+                PictureFormat::Encoded(VideoCodec::H264)
+            }
         }
 
         fn reverify(&mut self) -> Result<(), String> {
@@ -540,6 +551,33 @@ mod tests {
             gamestream.lock().unwrap().actions,
             ["verify pin", "verify pin", "open"]
         );
+    }
+
+    #[test]
+    fn framebuffer_switch_reports_the_new_picture_format() {
+        let events = Arc::new(Mutex::new(Events::default()));
+        let mut session = DesktopSession::start(
+            vec![
+                Box::new(Fixture(Arc::clone(&events), Backend::GameStream)),
+                Box::new(Fixture(events, Backend::Vnc)),
+            ],
+            Preference::Auto,
+            Requirements {
+                audio: false,
+                input: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            session.selection().picture_format,
+            PictureFormat::Encoded(VideoCodec::H264)
+        );
+        session.switch(Preference::Force(Backend::Vnc)).unwrap();
+        assert_eq!(
+            session.selection().picture_format,
+            PictureFormat::Framebuffer
+        );
+        assert!(!session.enable_input());
     }
 
     #[test]
