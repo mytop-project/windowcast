@@ -998,6 +998,18 @@ struct Stream {
     _handoff: Option<Box<dyn Send>>,
 }
 
+// The session loop owns track removal. A feed thread identifies its exact carrier
+// even if the peer has since reopened the same window and generation.
+struct FinishedFeed {
+    window: WindowId,
+    stop: Arc<AtomicBool>,
+}
+
+struct FeedLifetime {
+    stop: Arc<AtomicBool>,
+    finished: tokio::sync::mpsc::UnboundedSender<FinishedFeed>,
+}
+
 /// The carriers of one window's stream (docs/BACKENDS.md, "One window,
 /// any carrier"), by generation, and its sound, which goes on whatever
 /// carries the picture.
@@ -1091,6 +1103,8 @@ struct Serving<'a> {
     decision: Decision,
     channels: command::Channels,
     streams: std::collections::HashMap<WindowId, WindowStreams>,
+    feed_finished: tokio::sync::mpsc::UnboundedSender<FinishedFeed>,
+    finished_feeds: tokio::sync::mpsc::UnboundedReceiver<FinishedFeed>,
     /// The window the client's input is going to.
     focus: Option<WindowId>,
     clipboard: Arc<std::sync::Mutex<Option<String>>>,
@@ -1255,6 +1269,7 @@ impl<'a> Serving<'a> {
                 .send_control(&ControlMessage::Rendezvous { discovery_id })
                 .await?;
         }
+        let (feed_finished, finished_feeds) = tokio::sync::mpsc::unbounded_channel();
         Ok(Serving {
             host,
             session,
@@ -1263,6 +1278,8 @@ impl<'a> Serving<'a> {
             decision,
             channels,
             streams,
+            feed_finished,
+            finished_feeds,
             focus: None,
             input,
             clipboard,
@@ -1419,8 +1436,15 @@ impl<'a> Serving<'a> {
         } else if running {
             Err(format!("this window is already carried by {kind:?}"))
         } else {
-            host.start(&self.session, self.peer, window, &options, &self.rtt)
-                .await
+            host.start(
+                &self.session,
+                self.peer,
+                window,
+                &options,
+                &self.rtt,
+                self.feed_finished.clone(),
+            )
+            .await
         };
         let response = match started {
             Ok(started) => {
@@ -1526,7 +1550,9 @@ impl<'a> Serving<'a> {
         };
         if let Some((kind, carrier)) = entry.carriers.remove(&generation) {
             drop(carrier);
-            if session_track(kind) {
+            if session_track(kind)
+                && !entry.carriers.values().any(|(other, _)| session_track(*other))
+            {
                 self.session.detach_window(window).await?;
             }
         }
@@ -1612,8 +1638,19 @@ impl Host {
     {
         let mut serving = Serving::open(self, stream, address, session, pairing).await?;
         loop {
-            let message = serving.session.recv_control().await?;
-            serving.handle(message).await?;
+            tokio::select! {
+                message = serving.session.recv_control() => serving.handle(message?).await?,
+                Some(finished) = serving.finished_feeds.recv() => {
+                    let generation = serving.streams.get(&finished.window).and_then(|entry| {
+                        entry.carriers.iter().find_map(|(generation, (_, carrier))| {
+                            Arc::ptr_eq(&carrier.stop, &finished.stop).then_some(*generation)
+                        })
+                    });
+                    if let Some(generation) = generation {
+                        serving.stop_carrier(finished.window, generation).await?;
+                    }
+                }
+            }
         }
     }
 
@@ -1651,6 +1688,7 @@ impl Host {
         window: WindowId,
         options: &StreamOptions,
         rtt: &Arc<RoundTrip>,
+        feed_finished: tokio::sync::mpsc::UnboundedSender<FinishedFeed>,
     ) -> Result<Started, String> {
         // Of the backends the client may ask for, the session-track ones
         // are served here and the others handed off; one this host does
@@ -1735,7 +1773,10 @@ impl Host {
                 rtt: Arc::clone(rtt),
                 limits: Arc::clone(&limits),
             },
-            Arc::clone(&stop),
+            FeedLifetime {
+                stop: Arc::clone(&stop),
+                finished: feed_finished,
+            },
             Arc::clone(&self.control),
             serial,
         );
@@ -2425,10 +2466,11 @@ fn feed(
     track: WindowTrack,
     mut frames: Box<dyn FrameSource>,
     feedback: Feedback,
-    stop: Arc<AtomicBool>,
+    lifetime: FeedLifetime,
     control: Arc<HostControl>,
     serial: u64,
 ) {
+    let FeedLifetime { stop, finished } = lifetime;
     // The first frame is always a keyframe.
     let want_keyframe = Arc::new(AtomicBool::new(true));
     let requests = track.clone();
@@ -2495,17 +2537,11 @@ fn feed(
         }
         watcher.abort();
         control.streams.lock().expect("streams").remove(&serial);
-        // A window that closed by itself ends its stream here; a stopped
-        // carrier was already detached by the session loop.
         if !stop.load(Ordering::SeqCst) {
-            let window = track.window();
-            let _ = runtime.block_on(session.detach_audio(window));
-            let _ = runtime.block_on(session.detach_window(window));
-            let _ =
-                runtime
-                    .block_on(session.send_control(&ControlMessage::StreamStopped(
-                        StreamTarget::Window(window),
-                    )));
+            let _ = finished.send(FinishedFeed {
+                window: track.window(),
+                stop,
+            });
         }
     });
 }
