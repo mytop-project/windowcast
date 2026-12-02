@@ -1324,7 +1324,9 @@ impl<'a> Serving<'a> {
             ControlMessage::Clipboard(text) => {
                 *self.clipboard.lock().expect("clipboard") = Some(text.clone());
                 let source = Arc::clone(&self.host.source);
-                tokio::task::spawn_blocking(move || source.set_clipboard(&text));
+                // Preserve control message order and keep writes from queuing
+                // behind a session that can already disconnect.
+                let _ = tokio::task::spawn_blocking(move || source.set_clipboard(&text)).await;
             }
             ControlMessage::ListWindowsRequest => self.list_windows().await?,
             ControlMessage::StreamStartRequest {
