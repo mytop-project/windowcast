@@ -141,15 +141,25 @@ impl ProcessAudio {
                 )
                 .map_err(err("audio client initialize"))?;
             let event = CreateEventW(None, false, false, None).map_err(err("event"))?;
-            client.SetEventHandle(event).map_err(err("event handle"))?;
-            let capture: IAudioCaptureClient =
-                client.GetService().map_err(err("capture service"))?;
-            client.Start().map_err(err("start"))?;
-            Ok(ProcessAudio {
-                client,
-                capture,
-                event,
-            })
+            let capture = (|| {
+                client.SetEventHandle(event).map_err(err("event handle"))?;
+                let capture: IAudioCaptureClient =
+                    client.GetService().map_err(err("capture service"))?;
+                client.Start().map_err(err("start"))?;
+                Ok(capture)
+            })();
+            match capture {
+                Ok(capture) => Ok(ProcessAudio {
+                    client,
+                    capture,
+                    event,
+                }),
+                Err(error) => {
+                    drop(client);
+                    let _ = CloseHandle(event);
+                    Err(error)
+                }
+            }
         }
     }
 }
