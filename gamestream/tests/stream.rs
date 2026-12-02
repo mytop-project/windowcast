@@ -353,6 +353,29 @@ fn our_client_streams_from_our_host() {
         |_| panic!("a mismatched pin must not trigger pairing"),
     )
     .is_err());
+    let held_from = events.lock().unwrap().len();
+    assert!(desktop.enable_input());
+    desktop.input(DesktopInput::Key {
+        keycode: 48,
+        pressed: true,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !events.lock().unwrap()[held_from..].iter().any(|event| {
+        matches!(
+            event,
+            InputEvent::Key {
+                keycode: 48,
+                pressed: true,
+                ..
+            }
+        )
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "host did not receive the held key"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     desktop
         .switch(Preference::Force(Backend::GameStream))
         .unwrap();
@@ -369,6 +392,29 @@ fn our_client_streams_from_our_host() {
     };
     assert_eq!(picture.size, [WIDTH, HEIGHT]);
     assert_eq!(picture.rgb.len(), WIDTH * HEIGHT * 3);
+
+    // Reconnect must release the old key and leave control disabled.
+    desktop.input(DesktopInput::Key {
+        keycode: 46,
+        pressed: true,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !events.lock().unwrap()[held_from..].iter().any(|event| {
+        matches!(
+            event,
+            InputEvent::Key {
+                keycode: 48,
+                pressed: false,
+                ..
+            }
+        )
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "reconnect left a key held on the host"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     let first = events.lock().unwrap().len();
     assert!(desktop.enable_input());
@@ -399,6 +445,12 @@ fn our_client_streams_from_our_host() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
+    assert!(
+        !events.lock().unwrap()[held_from..]
+            .iter()
+            .any(|event| { matches!(event, InputEvent::Key { keycode: 46, .. }) }),
+        "reconnect forwarded input without renewed consent"
+    );
     drop(desktop);
     client.cancel(&host).unwrap();
     let _ = std::fs::remove_dir_all(dir);
