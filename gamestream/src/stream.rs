@@ -275,23 +275,14 @@ fn run(
     let control = Control::listen(any(control::CONTROL_PORT), launch.key, launch.connect_data)
         .map_err(|e| format!("control port: {e}"))?;
 
-    // The client's video pings say where to send.
-    video
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .map_err(|e| e.to_string())?;
-    let started = Instant::now();
-    let mut buf = [0u8; 256];
-    let peer = loop {
-        if launch.stop.load(Ordering::SeqCst) || started.elapsed() > Duration::from_secs(15) {
-            return Err("the client never pinged the video port".into());
-        }
-        if let Ok((n, from)) = video.recv_from(&mut buf) {
-            let ping = &buf[..n];
-            let ours = ping.len() >= 16 && &ping[..16] == launch.ping_payload.as_bytes();
-            let legacy = ping == b"PING";
-            if (ours || legacy) && rtsp_peer.is_none_or(|p| p.ip() == from.ip()) {
-                break from;
-            }
+    let (peer, mut source) = match wait_for_video_peer(&video, launch, rtsp_peer)
+        .and_then(|peer| apps.open(launch.app, config).map(|source| (peer, source)))
+    {
+        Ok(ready) => ready,
+        Err(error) => {
+            drop(control.sender);
+            let _ = control.worker.join();
+            return Err(error);
         }
     };
     println!(
@@ -311,7 +302,6 @@ fn run(
             ""
         },
     );
-    let mut source = apps.open(launch.app, config)?;
 
     // The control stream on its own thread, so input is delivered as it
     // comes rather than between frames.
@@ -355,6 +345,7 @@ fn run(
             left.store(true, Ordering::SeqCst);
         })
     };
+    let control_worker = control.worker;
     let control = control.sender;
 
     let mut packetizer = Packetizer::new(config.packet_size);
@@ -399,7 +390,35 @@ fn run(
     left.store(true, Ordering::SeqCst);
     let _ = listener.join();
     let _ = audio_thread.join();
+    drop(control);
+    let _ = control_worker.join();
     result
+}
+
+fn wait_for_video_peer(
+    video: &UdpSocket,
+    launch: &Launch,
+    rtsp_peer: Option<SocketAddr>,
+) -> Result<SocketAddr, String> {
+    // The client's video pings say where to send.
+    video
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    let mut buf = [0u8; 256];
+    loop {
+        if launch.stop.load(Ordering::SeqCst) || started.elapsed() > Duration::from_secs(15) {
+            return Err("the client never pinged the video port".into());
+        }
+        if let Ok((n, from)) = video.recv_from(&mut buf) {
+            let ping = &buf[..n];
+            let ours = ping.len() >= 16 && &ping[..16] == launch.ping_payload.as_bytes();
+            let legacy = ping == b"PING";
+            if (ours || legacy) && rtsp_peer.is_none_or(|p| p.ip() == from.ip()) {
+                return Ok(from);
+            }
+        }
+    }
 }
 
 /// Waits for the client's audio pings, then sends the app's sound there
