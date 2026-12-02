@@ -77,7 +77,10 @@ impl WindowSource for GrantedWindowSource {
 
     fn list_windows(&self) -> Vec<WindowInfo> {
         let mut capture = self.capture.lock().expect("granted capture");
-        if capture.as_mut().is_some_and(|capture| !capture.grant_alive()) {
+        if capture
+            .as_mut()
+            .is_some_and(|capture| !capture.grant_alive())
+        {
             *capture = None;
             self.alive.store(false, Ordering::Release);
         }
@@ -97,7 +100,9 @@ impl WindowSource for GrantedWindowSource {
             return Err("the grant does not permit that window or codec".into());
         }
         let mut capture = self.capture.lock().expect("granted capture");
-        let mut capture = capture.take().ok_or("the capture grant has already been used or revoked")?;
+        let mut capture = capture
+            .take()
+            .ok_or("the capture grant has already been used or revoked")?;
         if !capture.grant_alive() {
             self.alive.store(false, Ordering::Release);
             return Err("the compositor revoked the capture grant".into());

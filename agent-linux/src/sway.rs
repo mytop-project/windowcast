@@ -126,7 +126,9 @@ impl Sway {
         let reply = self.request(RUN_COMMAND, &format!("[con_id={con_id}] focus"))?;
         if reply.as_array().is_some_and(|items| {
             !items.is_empty()
-                && items.iter().all(|item| item.get("success").and_then(Value::as_bool) == Some(true))
+                && items
+                    .iter()
+                    .all(|item| item.get("success").and_then(Value::as_bool) == Some(true))
         }) {
             Ok(())
         } else {
@@ -159,7 +161,10 @@ fn walk(node: &Value, output: &str, found: &mut Vec<Window>) {
             _ => outer,
         };
         found.push(Window {
-            focused: node.get("focused").and_then(Value::as_bool).unwrap_or(false),
+            focused: node
+                .get("focused")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             con_id,
             identifier: identifier.to_owned(),
             rect,
