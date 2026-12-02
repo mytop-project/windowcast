@@ -1933,7 +1933,9 @@ fn spawn_input_worker(
             {
                 break;
             }
-            held.track(&event, focus);
+            let Some(focus) = held.track(&event, focus) else {
+                continue;
+            };
             match event {
                 InputEvent::Gamepad { pad, state } if pad < gamepad::MAX_PADS => {
                     if pads.is_none() && !no_pads {
@@ -1981,14 +1983,17 @@ struct HeldInput {
 }
 
 impl HeldInput {
-    fn track(&mut self, event: &InputEvent, focus: Option<WindowId>) {
+    fn track(&mut self, event: &InputEvent, focus: Option<WindowId>) -> Option<Option<WindowId>> {
         match event {
             InputEvent::Key { keycode, pressed } => {
                 if *pressed {
-                    self.keys.insert(*keycode, focus);
-                } else {
-                    self.keys.remove(keycode);
+                    // A repeat must not press the same key in a second window.
+                    let original = self.keys.entry(*keycode).or_insert(focus);
+                    return (*original == focus).then_some(focus);
                 }
+                // Focus can move between a key down and up. Release it at the
+                // original destination, including the Windows posted-input path.
+                return self.keys.remove(keycode);
             }
             InputEvent::PointerButton {
                 window,
@@ -2017,6 +2022,7 @@ impl HeldInput {
             },
             _ => {}
         }
+        Some(focus)
     }
 
     /// Release events for everything still held, draining this tracker so it is only
