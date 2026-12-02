@@ -99,20 +99,13 @@ impl PreparedDesktop {
             .cert
             .as_ref()
             .ok_or("The paired host supplied no certificate.")?;
-        let mut pin_file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(pin_path)
-            .map_err(|error| {
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    "Another viewer saved a pairing for this host. Reopen Desktop to verify the saved identity.".into()
-                } else {
-                    format!("Could not save the host identity: {error}")
-                }
-            })?;
-        pin_file
-            .write_all(cert)
-            .map_err(|error| format!("Could not write the host identity: {error}"))?;
+        save_pin(&pin_path, cert).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                "Another viewer saved a pairing for this host. Reopen Desktop to verify the saved identity.".into()
+            } else {
+                format!("Could not save the host identity: {error}")
+            }
+        })?;
         Ok(Self {
             client,
             host,
@@ -201,6 +194,23 @@ impl PreparedDesktop {
             buttons: HashSet::new(),
         })
     }
+}
+
+fn save_pin(path: &Path, certificate: &[u8]) -> io::Result<()> {
+    let suffix = crate::xml::encode_hex(&crate::crypto::random::<16>());
+    let staging = path.with_file_name(format!(".pending-host-{suffix}"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)?;
+    let result = (|| {
+        file.write_all(certificate)?;
+        file.sync_all()?;
+        // Publish the complete file atomically without replacing an existing pin.
+        fs::hard_link(&staging, path)
+    })();
+    let _ = fs::remove_file(staging);
+    result
 }
 
 fn endpoint_addresses(target: &str) -> Result<Vec<IpAddr>, String> {
@@ -510,7 +520,21 @@ impl PreparedPlayback {
 
 #[cfg(test)]
 mod tests {
-    use super::desktop_endpoint;
+    use super::*;
+
+    #[test]
+    fn publishing_a_pin_keeps_the_existing_certificate() {
+        let suffix = crate::xml::encode_hex(&crate::crypto::random::<16>());
+        let directory = std::env::temp_dir().join(format!("windowcast-pin-{suffix}"));
+        fs::create_dir(&directory).unwrap();
+        let pin = directory.join("host.der");
+        save_pin(&pin, b"original").unwrap();
+        let refusal = save_pin(&pin, b"replacement").unwrap_err();
+        assert_eq!(refusal.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(pin).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn hostname_pairings_use_the_normalized_name() {
