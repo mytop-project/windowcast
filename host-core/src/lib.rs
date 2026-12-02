@@ -2626,6 +2626,9 @@ fn feed_audio(
             let Some(samples) = capture.next_samples() else {
                 break;
             };
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             let encoded = match packets.push(&samples) {
                 Ok(encoded) => encoded,
                 Err(e) => {
@@ -2635,9 +2638,12 @@ fn feed_audio(
             };
             let count = encoded.len() as u64;
             for packet in encoded {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
                 let written = runtime
                     .block_on(track.write_packet(Bytes::from(packet), Duration::from_millis(20)));
-                if written.is_err() {
+                if written.is_err() || stop.load(Ordering::SeqCst) {
                     return;
                 }
             }
