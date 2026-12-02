@@ -1359,6 +1359,7 @@ impl<'a> Serving<'a> {
                     .expect("streamed")
                     .retain(|w| *w != window);
                 if let Some(ended) = self.streams.remove(&window) {
+                    self.release_stream_input(window);
                     end_stream(&self.session, window, ended).await?;
                 }
             }
@@ -1420,7 +1421,20 @@ impl<'a> Serving<'a> {
             None if self.focus.is_none_or(|f| !self.streams.contains_key(&f)) => return,
             None => {}
         }
-        let _ = self.input.sender.send((event, self.focus));
+        let _ = self
+            .input
+            .sender
+            .send(InputCommand::Deliver(event, self.focus));
+    }
+
+    fn release_stream_input(&mut self, window: WindowId) {
+        if self.focus == Some(window) {
+            self.focus = None;
+        }
+        let _ = self.input.sender.send(InputCommand::ReleaseWindow {
+            window,
+            last: self.streams.is_empty(),
+        });
     }
 
     async fn list_windows(&mut self) -> Result<(), TransportError> {
@@ -1583,6 +1597,7 @@ impl<'a> Serving<'a> {
                 .expect("streamed")
                 .retain(|w| *w != window);
             let ended = self.streams.remove(&window).expect("listed");
+            self.release_stream_input(window);
             end_stream(&self.session, window, ended).await?;
         }
         Ok(())
@@ -1880,10 +1895,21 @@ pub fn deliver_input(
     deliver_input_joinable(source).0
 }
 
+enum InputCommand {
+    Deliver(InputEvent, Option<WindowId>),
+    ReleaseWindow { window: WindowId, last: bool },
+}
+
+impl From<(InputEvent, Option<WindowId>)> for InputCommand {
+    fn from((event, focus): (InputEvent, Option<WindowId>)) -> Self {
+        Self::Deliver(event, focus)
+    }
+}
+
 /// The control channel's authority. Dropping it cancels input that is still
 /// queued, while the worker releases any controls it already delivered.
 struct SessionInput {
-    sender: std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
+    sender: std::sync::mpsc::Sender<InputCommand>,
     revoked: Arc<AtomicBool>,
 }
 
@@ -1912,27 +1938,37 @@ fn deliver_input_joinable(
     spawn_input_worker(source, None)
 }
 
-fn spawn_input_worker(
+fn spawn_input_worker<T: Into<InputCommand> + Send + 'static>(
     source: Arc<dyn WindowSource>,
     revoked: Option<Arc<AtomicBool>>,
-) -> (
-    std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
-    std::thread::JoinHandle<()>,
-) {
-    let (tx, rx) = std::sync::mpsc::channel::<(InputEvent, Option<WindowId>)>();
+) -> (std::sync::mpsc::Sender<T>, std::thread::JoinHandle<()>) {
+    let (tx, rx) = std::sync::mpsc::channel::<T>();
     let thread = std::thread::spawn(move || {
         // The session's pads; dropped, and so unplugged, when the
         // session ends and its sender goes.
         let mut pads: Option<Box<dyn gamepad::GamepadSink>> = None;
         let mut no_pads = false;
         let mut held = HeldInput::default();
-        for (event, focus) in rx {
+        for command in rx {
             if revoked
                 .as_ref()
                 .is_some_and(|revoked| revoked.load(Ordering::Acquire))
             {
                 break;
             }
+            let (event, focus) = match command.into() {
+                InputCommand::Deliver(event, focus) => (event, focus),
+                InputCommand::ReleaseWindow { window, last } => {
+                    for (event, focus) in held.release(Some(window)) {
+                        source.input(&event, focus);
+                    }
+                    if last {
+                        pads = None;
+                        no_pads = false;
+                    }
+                    continue;
+                }
+            };
             let Some(focus) = held.track(&event, focus) else {
                 continue;
             };
@@ -1963,7 +1999,7 @@ fn spawn_input_worker(
         }
         // Release only what was delivered. A client that disappears with
         // controls held must not leave those controls pressed on the host.
-        for (event, focus) in held.release() {
+        for (event, focus) in held.release(None) {
             source.input(&event, focus);
         }
     });
@@ -2025,20 +2061,26 @@ impl HeldInput {
         Some(focus)
     }
 
-    /// Release events for everything still held, draining this tracker so it is only
-    /// ever asked once.
-    fn release(&mut self) -> Vec<(InputEvent, Option<WindowId>)> {
+    /// Drain held inputs for one window or for the entire session.
+    fn release(&mut self, target: Option<WindowId>) -> Vec<(InputEvent, Option<WindowId>)> {
         let mut out = Vec::new();
-        for (keycode, focus) in self.keys.drain() {
+        self.keys.retain(|&keycode, focus| {
+            if target.is_some() && target != *focus {
+                return true;
+            }
             out.push((
                 InputEvent::Key {
                     keycode,
                     pressed: false,
                 },
-                focus,
+                *focus,
             ));
-        }
-        for (window, button) in self.buttons.drain() {
+            false
+        });
+        self.buttons.retain(|&(window, button)| {
+            if target.is_some_and(|target| target != window) {
+                return true;
+            }
             out.push((
                 InputEvent::PointerButton {
                     window,
@@ -2047,8 +2089,13 @@ impl HeldInput {
                 },
                 None,
             ));
-        }
-        for ((window, id), (x, y)) in self.touches.drain() {
+            false
+        });
+        self.touches.retain(|&(window, id), position| {
+            let (x, y) = *position;
+            if target.is_some_and(|target| target != window) {
+                return true;
+            }
             out.push((
                 InputEvent::Touch {
                     window,
@@ -2059,7 +2106,8 @@ impl HeldInput {
                 },
                 None,
             ));
-        }
+            false
+        });
         out
     }
 }
