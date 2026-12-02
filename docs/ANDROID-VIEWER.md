@@ -1,9 +1,28 @@
-# The Android viewer: opening a host from another app
+# Windowcast on Android
 
-The viewer (`dev.windowcast.viewer`) is windowcast's Android client. Besides
-its own form (an address, and a PIN the first time), another app can ask it to
-open a host's stream: droidtop does, after it asks a computer to start a game
-with `stream: windowcast` (mytop-project/tracker#552).
+Droidtop uses the Android library in its own `RemoteStreamActivity` when a
+paired computer starts a game with `stream: windowcast`. The standalone
+Android viewer (`dev.windowcast.viewer`) also accepts links and intents from
+other apps.
+
+## Upgrading embedded hosts and clients
+
+The client and host must use the same Windowcast protocol version. An
+Android library update that changes this version needs coordinated updates
+on all three paths:
+
+- Droidtop's `app/windowcast.pin` selects the release AAR by tag and SHA-256.
+- Droidtop Agent's workspace pins the Windowcast host and protocol crates.
+- Pythia's `native/Cargo.toml` pins the Agent it embeds and its direct
+  Windowcast identity dependency. Updating the standalone Agent leaves
+  existing Pythia packages on their own embedded revision.
+
+Before promoting a protocol change, check remote play from the packaged
+Droidtop build with both Windows host packages and check granted-window
+video with the Linux Agent package. Verify that an older peer reports a
+version mismatch where supported by the updated side. For protocol 17,
+Windows remote play should keep input working and Linux granted-window
+sharing should explain that remote input is unavailable.
 
 ## The contract
 

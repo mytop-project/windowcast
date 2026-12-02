@@ -39,9 +39,11 @@ windowcast is a library for streaming single application **windows** from a host
 
 ## Streaming from Droidtop
 
-Droidtop uses the Windowcast host embedded in Droidtop Agent and opens a
-stream in the Android viewer. Pair the desktop with Droidtop and allow the
-handheld to start games on it for remote play.
+Droidtop uses the Windowcast host embedded in Droidtop Agent and opens the
+stream in Droidtop’s own Android activity through the Windowcast library.
+Pythia can serve the same Windows remote-play flow through its embedded
+Droidtop Agent. Pair the desktop with Droidtop and allow the handheld to
+start games on it for remote play.
 
 | Desktop host | Droidtop integration |
 |---|---|
@@ -50,7 +52,7 @@ handheld to start games on it for remote play.
 | macOS | Pairing, library discovery, and save sync are available in the agent. Window streaming still needs a macOS capture backend and agent integration. |
 
 See the [Droidtop Agent setup guide](https://github.com/mytop-project/droidtop-agent#windowcast-support-by-platform)
-and the [Android viewer integration](docs/ANDROID-VIEWER.md).
+and the [embedded client and host upgrade notes](docs/ANDROID-VIEWER.md#upgrading-embedded-hosts-and-clients).
 
 ## Windowcast backend capabilities
 
