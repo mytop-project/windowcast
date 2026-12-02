@@ -6,12 +6,11 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use windowcast_host::audio::AudioSource;
 use windowcast_protocol::WindowId;
 use windows::core::{implement, Interface, HRESULT};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
@@ -263,8 +262,13 @@ impl Capture {
     fn next_samples(&mut self) -> Option<Vec<i16>> {
         let mut samples = Vec::new();
         unsafe {
-            let _ = WaitForSingleObject(self.event, Duration::from_millis(100).as_millis() as u32);
-            loop {
+            let wait = WaitForSingleObject(self.event, 100);
+            if wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT {
+                return None;
+            }
+            // Yield to the stream loop even if WASAPI keeps queuing packets.
+            // The next request can drain any remaining packets in order.
+            for _ in 0..32 {
                 let pending = match self.capture.GetNextPacketSize() {
                     Ok(pending) => pending,
                     Err(_) => return None,
@@ -289,7 +293,9 @@ impl Capture {
                     samples
                         .extend_from_slice(std::slice::from_raw_parts(data as *const i16, count));
                 }
-                let _ = self.capture.ReleaseBuffer(frames);
+                if self.capture.ReleaseBuffer(frames).is_err() {
+                    return None;
+                }
             }
         }
         Some(samples)
