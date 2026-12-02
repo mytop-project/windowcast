@@ -2,6 +2,8 @@
 
 Source studied: `https://invent.kde.org/plasma/krdp`, tag `v6.8.4`
 (commit `19ca5f2ee1f400c28de630dc82a94b58dd4687e6`), Plasma 6.8.4 source group.
+The same tree is checked out read-only at `mytop-plasma/upstream/krdp` (the
+Plasma-owning session's repo; byte-identical to the v6.8.4 tag when compared).
 Only its **UI** is a source for windowcast. krdp's RDP server (FreeRDP,
 PipeWire/portal capture, EI input) is **not** reused and is not a second
 streaming path: windowcast is authoritative for streaming and remote access,
@@ -43,6 +45,29 @@ class `KcmKrdpServer` and a generated `KRDPServerSettings`):
 | Certificates | Not needed: the DTLS fingerprint is bound to the identity by the signed exchange. Show the host's identity fingerprint to verify by eye instead. | |
 | PIN dialog | krdp has none (it logs in by password). Windowcast's PIN is the pairing UI to build: show PIN + expiry + lockout state; a "new PIN" action. | `gui.rs` shows the PIN today without expiry or lockout. |
 | Pairing flow | New: a "pair a device" panel showing the PIN, the waiting/connected/failed state and the device's name, with accept/deny of the new device on the host. | I found no host-side confirmation step for a new device in `app/src/gui.rs`; confirm before relying on this. |
+
+## Piece-by-piece verdicts
+
+| krdp piece (file) | Verdict | Windowcast target |
+| --- | --- | --- |
+| Settings KCM shell (`kcmkrdpserver.*`, `main.qml`, `krdpserversettings.kcfg`) | **Take the layout, not the code**: groups Server / Quality / (no certificates). A typed settings struct with defaults and validation, one source of truth for the host panel. | `ui-model` settings struct; `ui-egui` panel; later `ui-kde` KCM reading the same struct. |
+| Server on/off + `SystemdService` state + "no systemd" banner | **Take.** Real state beats a checkbox. | `ui-model` `ServiceState`; the host-process/unit control lives in `packaging/linux`, not the UI. |
+| Listen addresses + copy button | **Take.** | `ui-model` addresses from `HostControl`; copy in each toolkit. |
+| User list, `EditUserModal`, `DeleteUserModal`, `UsersModel` | **Do not take as a user/password list.** Re-express as a *trusted devices* list (device name, short fingerprint, last seen, revoke). Passwords do not exist in the device model. | `ui-model` `TrustedDevices`; revoke needs a `HostControl` action first. |
+| `KeychainErrorDialog`, KWallet, PAM toggle | **Not worth taking** for devices. Revisit only for the optional accounts mode (ACCOUNTS.md). | none |
+| Certificate group, `CertError`, `CertLoader` | **Not worth taking.** Windowcast binds the DTLS fingerprint to the identity in the signed exchange; show the host fingerprint instead. | `ui-model` fingerprint display. |
+| `CodecError` (no H.264 support banner) | **Take the idea**: say plainly when the host cannot encode (no OpenH264, no hardware encoder) or the client cannot decode. | `ui-model` `Capability` warnings from `WindowSource::encoders`. |
+| `RestartServerWarning` | **Take** for settings that need a host restart (listen port, away port). | `ui-model` `needs_restart` flag per setting. |
+| Quality slider + adaptive checkbox | **Take**, mapped onto `Options` (fps, bitrate at 1080p) and the adaptive switch. | `ui-model` encoding settings. |
+| Exclusive mode | **Defer**: the private session is the existing analogue; whole-desktop exclusive mode is a separate design (WHOLE-DESKTOP.md). | none yet |
+| Status tray (`server/SessionController.cpp`: a `KStatusNotifierItem`, passive when idle, active with a connection, Quit) | **Take the behavior**: idle/connected indicator and a quit action, plus *who is connected and what they may do* (view, input, desktop input), which krdp does not show. | `ui-model` `Connections`; tray in the Lavender shell (`ui-kde`) and the egui window elsewhere. |
+| Phone layout (`main_phone.qml`) | **Later**: Lilac/OniiDroid have their own shells; keep `ui-model` layout-free. | none |
+| `Server`, `RdpConnection`, `VideoStream`, `PortalSession`, `EiConnection`, `Clipboard`, `InputHandler` | **Never**: the RDP server and portal capture. Windowcast's own transport, capture and input stay the only path. | none |
+
+Authority: where krdp's UI implies a rule (a shared password, a certificate
+to manage, input implied by a connection), windowcast's protocol and
+authorization model win; the UI shows windowcast's model, including the
+separate desktop-input grant in WHOLE-DESKTOP.md.
 
 ## Where it goes
 
