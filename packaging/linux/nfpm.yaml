@@ -13,10 +13,9 @@ homepage: https://github.com/mytop-project/windowcast
 license: GPL-3.0-only
 description: |-
   Stream application windows between computers and handhelds
-  windowcast streams application windows (not a whole desktop) from a host
-  to a client, each window over the protocol that suits it. This package has
-  the Wayland host agent, the reference application, the command-line client
-  and a test-pattern host.
+  Windowcast streams individual application windows or opens a desktop
+  from a compatible paired host. This package has the Wayland host agent,
+  the reference application, the command-line client and a test-pattern host.
 contents:
   - src: ${STAGE}/bin/windowcast-agent-linux
     dst: /usr/bin/windowcast-agent-linux
@@ -46,6 +45,7 @@ overrides:
       - libgl1
       - libegl1
       - libwayland-client0
+      - pipewire-bin
   rpm:
     depends:
       - glibc >= ${GLIBC_MIN}
@@ -59,3 +59,4 @@ overrides:
       - mesa-libGL
       - mesa-libEGL
       - libwayland-client
+      - pipewire-utils

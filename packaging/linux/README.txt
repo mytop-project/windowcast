@@ -1,8 +1,8 @@
 windowcast for Linux
 ====================
 
-windowcast streams application windows (not a whole desktop) from a host to a
-client, each window over the protocol that suits it.
+Windowcast streams individual application windows or opens a desktop from a
+compatible paired host.
 
 In this package
   bin/windowcast-agent-linux  the host agent: streams windows of the Wayland
@@ -34,6 +34,16 @@ Without installing: run the programs in bin/ straight from this folder.
 Trying it: windowcast-app --role host on one machine and windowcast-app
 --role client on another, then enter the host's PIN in the client. The host
 listens on TCP and UDP port 47100.
+
+To open a live desktop from an existing GameStream host that publishes a
+Desktop entry, choose Machines in the viewer and enter the Desktop hostname
+or IP. Select Pair this device under Desktop options on first use. The viewer
+starts in view-only mode. Use Enable control after a picture appears.
+
+Desktop audio uses pw-cat in the viewer's PipeWire session. The command is
+available in pipewire-utils on Fedora and pipewire-bin on Debian. Portable
+installs use the copy already on the system. Turn off Play audio in Desktop
+options to open a session without sound.
 
 Needs a 64-bit Linux with glibc @GLIBC@ or newer. The host agent needs a Wayland
 session (sway, or a compositor with the same capture protocols); the window
