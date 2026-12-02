@@ -1093,6 +1093,7 @@ impl Drop for Stream {
 /// What ends with a session, in the order it lets go.
 struct Guards<'a> {
     _listed: Listed<'a>,
+    _microphone: StopFlag,
     _tasks: [AbortOnDrop; 5],
     _compat: CompatSession,
     _cursor: StopFlag,
@@ -1235,9 +1236,11 @@ impl<'a> Serving<'a> {
             Arc::clone(&clipboard),
         ));
         let clipboard_guard = AbortOnDrop(clipboard_task);
+        let microphone_stop = StopFlag(Arc::new(AtomicBool::new(false)));
         let microphone_guard = AbortOnDrop(tokio::spawn(receive_microphone(
             Arc::clone(&session),
             Arc::clone(&host.source),
+            Arc::clone(&microphone_stop.0),
         )));
         let rtt = Arc::new(RoundTrip::default());
         let ping_guard = AbortOnDrop(tokio::spawn(ping(Arc::clone(&session), Arc::clone(&rtt))));
@@ -1297,6 +1300,7 @@ impl<'a> Serving<'a> {
             rtt,
             _guards: Guards {
                 _listed: listed_guard,
+                _microphone: microphone_stop,
                 _tasks: [
                     clipboard_guard,
                     microphone_guard,
@@ -2557,7 +2561,11 @@ fn feed(
 /// Plays the client's microphone, when it sends one, into the agent's
 /// virtual microphone: Opus decoded here, played on a thread of its own
 /// (a sink may block).
-async fn receive_microphone(session: Arc<Session>, source: Arc<dyn WindowSource>) {
+async fn receive_microphone(
+    session: Arc<Session>,
+    source: Arc<dyn WindowSource>,
+    session_stopped: Arc<AtomicBool>,
+) {
     use windowcast_transport::RemoteTrack;
     let mut decoders = tokio::task::JoinSet::new();
     while let Ok(track) = session.next_remote_track().await {
@@ -2587,9 +2595,10 @@ async fn receive_microphone(session: Arc<Session>, source: Arc<dyn WindowSource>
         let (samples_tx, samples_rx) = std::sync::mpsc::sync_channel::<Vec<i16>>(4);
         let stopped = Arc::new(AtomicBool::new(false));
         let playback_stopped = Arc::clone(&stopped);
+        let session_stopped = Arc::clone(&session_stopped);
         std::thread::spawn(move || {
             for samples in samples_rx {
-                if playback_stopped.load(Ordering::SeqCst) {
+                if playback_stopped.load(Ordering::SeqCst) || session_stopped.load(Ordering::SeqCst) {
                     break;
                 }
                 sink.play(&samples);
