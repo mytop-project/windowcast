@@ -1,7 +1,9 @@
 //! Capture with `ext-image-copy-capture-v1`: one window by its toplevel
 //! (the `ext_foreign_toplevel_image_capture_source_manager_v1` source), or,
 //! for the desktop backend, the whole output a window is on with the
-//! window's rectangle (from sway) cut out of each picture. Pictures land in
+//! window's rectangle (from sway) cut out of each picture, or one whole
+//! output (`Capture::output`): a monitor, uncropped, with no window and no
+//! sway involved (the whole-desktop path, mytop-project/tracker#112). Pictures land in
 //! a shared-memory buffer as BGRA; each capture is its own Wayland
 //! connection on the stream's thread.
 
@@ -224,7 +226,7 @@ pub struct Capture {
     queue: EventQueue<State>,
     state: State,
     shm: wl_shm::WlShm,
-    _list: ExtForeignToplevelListV1,
+    _list: Option<ExtForeignToplevelListV1>,
     session: ExtImageCopyCaptureSessionV1,
     _source: ExtImageCaptureSourceV1,
     target: Target,
@@ -238,6 +240,9 @@ pub struct Capture {
     constraints_deadline: Option<Instant>,
     frame: Option<ExtImageCopyCaptureFrameV1>,
     cut: Cut,
+    /// Captures a whole output rather than a window: there is no toplevel to
+    /// track, and the target is that output's name.
+    whole_output: bool,
 }
 
 /// Identity on this listing connection, pinned to the compositor generation
@@ -270,6 +275,95 @@ impl Capture {
         let generation = display::generation();
         let conn = display::connect().map_err(wayland)?;
         Self::open(conn, Some(generation), Some(window), true)
+    }
+
+    /// Captures one whole output (a monitor) with no cropping: `name` is the
+    /// output's `wl_output` name (`DP-1`), or `None` when the compositor has
+    /// exactly one output. With several outputs and no name this fails and
+    /// lists them: no output is ever picked on the caller's behalf and
+    /// then called "the desktop".
+    pub fn output(name: Option<&str>) -> Result<Self> {
+        let generation = display::generation();
+        let conn = display::connect().map_err(wayland)?;
+        Self::open_output(conn, Some(generation), name)
+    }
+
+    /// The names of the outputs on the compositor the agent serves, in the
+    /// order the compositor announced them. An output without a name is not
+    /// listed (and cannot be chosen by name).
+    pub fn output_names() -> Result<Vec<String>> {
+        let conn = display::connect().map_err(wayland)?;
+        let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(wayland)?;
+        let qh = queue.handle();
+        let mut state = State::default();
+        bind_outputs(&globals, &qh, &mut state);
+        queue.roundtrip(&mut state).map_err(wayland)?;
+        queue.roundtrip(&mut state).map_err(wayland)?;
+        Ok(state.outputs.into_iter().filter_map(|(_, name)| name).collect())
+    }
+
+    fn open_output(conn: Connection, generation: Option<u64>, wanted: Option<&str>) -> Result<Self> {
+        let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(wayland)?;
+        let qh = queue.handle();
+        let manager: ExtImageCopyCaptureManagerV1 = globals
+            .bind(&qh, 1..=1, ())
+            .map_err(|_| "the compositor has no ext_image_copy_capture_manager_v1".to_owned())?;
+        let shm: wl_shm::WlShm = globals
+            .bind(&qh, 1..=1, ())
+            .map_err(|_| "the compositor has no wl_shm".to_owned())?;
+        let sources: ExtOutputImageCaptureSourceManagerV1 =
+            globals.bind(&qh, 1..=1, ()).map_err(|_| {
+                "the compositor has no ext_output_image_capture_source_manager_v1".to_owned()
+            })?;
+        let mut state = State::default();
+        bind_outputs(&globals, &qh, &mut state);
+        // The outputs' names.
+        for _ in 0..2 {
+            queue.roundtrip(&mut state).map_err(wayland)?;
+        }
+        let names: Vec<Option<&str>> = state.outputs.iter().map(|(_, n)| n.as_deref()).collect();
+        let index = select_output(&names, wanted)?;
+        let (output, name) = &state.outputs[index];
+        let name = name.clone().unwrap_or_default();
+        let source = sources.create_source(output, &qh, ());
+        let session = manager.create_session(
+            &source,
+            ext_image_copy_capture_manager_v1::Options::empty(),
+            &qh,
+            (),
+        );
+        let mut capture = Capture {
+            conn,
+            queue,
+            state,
+            shm,
+            _list: None,
+            session,
+            _source: source,
+            target: Target {
+                generation,
+                object: 0,
+                identifier: name,
+            },
+            back: None,
+            front: None,
+            front_crop: None,
+            pending_crop: None,
+            constraints_deadline: None,
+            frame: None,
+            cut: Cut::Whole,
+            whole_output: true,
+        };
+        capture.wait_for_constraints()?;
+        Ok(capture)
+    }
+
+    /// The size of the pictures this capture produces, once it has buffers.
+    pub fn picture_size(&self) -> Option<(usize, usize)> {
+        self.front
+            .as_ref()
+            .or(self.back.as_ref())
+            .map(|buffer| (buffer.width, buffer.height))
     }
 
     /// Consumes a private Wayland socket on which the compositor grants
@@ -322,13 +416,7 @@ impl Capture {
             .map_err(|_| "the compositor has no wl_shm".to_owned())?;
         let mut state = State::default();
         if desktop {
-            for global in globals.contents().clone_list() {
-                if global.interface == "wl_output" && global.version >= 4 {
-                    let output: wl_output::WlOutput =
-                        globals.registry().bind(global.name, 4, &qh, ());
-                    state.outputs.push((output, None));
-                }
-            }
+            bind_outputs(&globals, &qh, &mut state);
         }
         // The toplevels (and their identifiers), and the outputs' names.
         for _ in 0..2 {
@@ -394,7 +482,7 @@ impl Capture {
             queue,
             state,
             shm,
-            _list: list,
+            _list: Some(list),
             session,
             _source: source,
             target: Target {
@@ -409,6 +497,7 @@ impl Capture {
             constraints_deadline: None,
             frame: None,
             cut,
+            whole_output: false,
         };
         capture.wait_for_constraints()?;
         Ok(capture)
@@ -436,6 +525,13 @@ impl Capture {
         if self.target.generation.is_some_and(|generation| generation != display::generation()) {
             return Err("the compositor session changed".into());
         }
+        if self.whole_output {
+            return if self.state.stopped {
+                Err("the output went away".into())
+            } else {
+                Ok(())
+            };
+        }
         let current = self.state.toplevels.by_object.get(&self.target.object);
         if self.state.stopped
             || !current.is_some_and(|t| !t.closed && t.identifier == self.target.identifier)
@@ -449,9 +545,7 @@ impl Capture {
     /// both BGRA bytes in memory).
     fn allocate(&mut self, constraints: BufferConstraints) -> Result<()> {
         let (width, height) = constraints.size.ok_or("no buffer size")?;
-        let format = [wl_shm::Format::Xrgb8888, wl_shm::Format::Argb8888]
-            .into_iter()
-            .find(|f| constraints.formats.contains(f))
+        let format = pick_format(&constraints.formats)
             .ok_or("the compositor offers no 32-bit RGB shared-memory format")?;
         self.back = None;
         self.front = None;
@@ -461,10 +555,7 @@ impl Capture {
 
     fn new_buffer(&self, width: usize, height: usize, format: wl_shm::Format) -> Result<Buffer> {
         // wl_shm takes signed 32-bit sizes and strides.
-        let len = width
-            .checked_mul(height)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .filter(|&bytes| bytes > 0 && bytes <= i32::MAX as usize)
+        let len = buffer_bytes(width, height)
             .ok_or("the compositor's buffer size is outside wl_shm limits")?;
         let fd = memfd_create("windowcast-capture", MemfdFlags::CLOEXEC)
             .map_err(|e| format!("memfd: {e}"))?;
@@ -591,11 +682,17 @@ impl Capture {
                 // Retry with the new buffers before exposing another picture.
                 let crop = self.pending_crop.take();
                 if self.state.constraints.is_none()
-                    && matches!(&self.cut, Cut::Window { .. })
-                    && self.state.transform != Some(WEnum::Value(wl_output::Transform::Normal))
+                    && !transform_allowed(
+                        self.state.transform,
+                        matches!(&self.cut, Cut::Window { .. }),
+                    )
                 {
                     self.front_crop = None;
-                    return Err("Sway desktop crop requires an untransformed capture buffer".into());
+                    return Err(if self.whole_output {
+                        "the output is rotated or flipped; its capture buffer is transformed".into()
+                    } else {
+                        "Sway desktop crop requires an untransformed capture buffer".into()
+                    });
                 }
                 if self.state.constraints.is_none()
                     && crop.is_some()
@@ -658,6 +755,75 @@ impl Capture {
     }
 }
 
+/// Binds every `wl_output` new enough to report its name (version 4).
+fn bind_outputs(
+    globals: &wayland_client::globals::GlobalList,
+    qh: &QueueHandle<State>,
+    state: &mut State,
+) {
+    for global in globals.contents().clone_list() {
+        if global.interface == "wl_output" && global.version >= 4 {
+            let output: wl_output::WlOutput = globals.registry().bind(global.name, 4, qh, ());
+            state.outputs.push((output, None));
+        }
+    }
+}
+
+/// Which output a whole-output capture takes: the one named `wanted`, or
+/// the only one when `wanted` is `None`. Never a guess among several.
+fn select_output(names: &[Option<&str>], wanted: Option<&str>) -> Result<usize> {
+    let listed = || {
+        let named: Vec<&str> = names.iter().flatten().copied().collect();
+        if named.is_empty() {
+            "none have names".to_owned()
+        } else {
+            named.join(", ")
+        }
+    };
+    match wanted {
+        Some(wanted) => names
+            .iter()
+            .position(|name| *name == Some(wanted))
+            .ok_or_else(|| format!("no output named {wanted:?} (outputs: {})", listed())),
+        None => match names {
+            [] => Err("the compositor has no output".into()),
+            [_] => Ok(0),
+            _ => Err(format!(
+                "several outputs and none chosen (outputs: {})",
+                listed()
+            )),
+        },
+    }
+}
+
+/// Whether a picture with this transform event may be used. A window cut
+/// out of sway's output needs the buffer untransformed (`strict`: the event
+/// must say so). A whole output accepts a missing event but never one that
+/// reports a rotation or flip, which would stream a sideways monitor.
+fn transform_allowed(transform: Option<WEnum<wl_output::Transform>>, strict: bool) -> bool {
+    match transform {
+        Some(WEnum::Value(wl_output::Transform::Normal)) => true,
+        None => !strict,
+        Some(_) => false,
+    }
+}
+
+/// The 32-bit RGB shared-memory format to capture in: XRGB, else ARGB
+/// (both BGRA bytes in memory).
+fn pick_format(offered: &[wl_shm::Format]) -> Option<wl_shm::Format> {
+    [wl_shm::Format::Xrgb8888, wl_shm::Format::Argb8888]
+        .into_iter()
+        .find(|format| offered.contains(format))
+}
+
+/// The byte size of a 4-byte-per-pixel buffer, if wl_shm can take it.
+fn buffer_bytes(width: usize, height: usize) -> Option<usize> {
+    width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|&bytes| bytes > 0 && bytes <= i32::MAX as usize)
+}
+
 /// The window's rectangle inside its output's picture (`width` by
 /// `height`, which may be scaled from the output's layout size).
 fn cut_rect(
@@ -678,24 +844,35 @@ fn cut_rect(
         .into_iter()
         .find(|(name, _)| name == output)?
         .1;
-    if screen.width <= 0 || screen.height <= 0 {
+    crop_rect(
+        (window.rect.x, window.rect.y, window.rect.width, window.rect.height),
+        (screen.x, screen.y, screen.width, screen.height),
+        width,
+        height,
+    )
+}
+
+/// `window`'s (x, y, width, height) inside the picture of `screen`'s layout
+/// rectangle, scaled to a picture of `width` by `height`, clamped to it.
+/// `None` for an empty screen or a part under two pixels either way.
+fn crop_rect(
+    window: (i32, i32, i32, i32),
+    screen: (i32, i32, i32, i32),
+    width: usize,
+    height: usize,
+) -> Option<Crop> {
+    if screen.2 <= 0 || screen.3 <= 0 {
         return None;
     }
-    let scale_x = width as f64 / f64::from(screen.width);
-    let scale_y = height as f64 / f64::from(screen.height);
+    let scale_x = width as f64 / f64::from(screen.2);
+    let scale_y = height as f64 / f64::from(screen.3);
     let clamp = |v: f64, limit: usize| (v.max(0.0) as usize).min(limit);
-    let x = f64::from(window.rect.x) - f64::from(screen.x);
-    let y = f64::from(window.rect.y) - f64::from(screen.y);
+    let x = f64::from(window.0) - f64::from(screen.0);
+    let y = f64::from(window.1) - f64::from(screen.1);
     let left = clamp(x * scale_x, width);
     let top = clamp(y * scale_y, height);
-    let right = clamp(
-        (x + f64::from(window.rect.width)) * scale_x,
-        width,
-    );
-    let bottom = clamp(
-        (y + f64::from(window.rect.height)) * scale_y,
-        height,
-    );
+    let right = clamp((x + f64::from(window.2)) * scale_x, width);
+    let bottom = clamp((y + f64::from(window.3)) * scale_y, height);
     (right >= left + 2 && bottom >= top + 2).then(|| (left, top, right - left, bottom - top))
 }
 
@@ -706,5 +883,153 @@ impl Drop for Capture {
         }
         self.session.destroy();
         let _ = self.conn.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names<'a>(list: &[&'a str]) -> Vec<Option<&'a str>> {
+        list.iter().map(|n| Some(*n)).collect()
+    }
+
+    #[test]
+    fn one_output_is_chosen_without_a_name() {
+        assert_eq!(select_output(&names(&["DP-1"]), None), Ok(0));
+    }
+
+    #[test]
+    fn several_outputs_are_never_guessed() {
+        let error = select_output(&names(&["DP-1", "HDMI-A-1"]), None).unwrap_err();
+        assert!(error.contains("DP-1") && error.contains("HDMI-A-1"), "{error}");
+    }
+
+    #[test]
+    fn an_output_is_chosen_by_exact_name() {
+        let outputs = names(&["DP-1", "HDMI-A-1", "DP-10"]);
+        assert_eq!(select_output(&outputs, Some("HDMI-A-1")), Ok(1));
+        assert_eq!(select_output(&outputs, Some("DP-10")), Ok(2));
+        // A prefix or another case is a different output.
+        assert!(select_output(&outputs, Some("DP-")).is_err());
+        assert!(select_output(&outputs, Some("dp-1")).is_err());
+    }
+
+    #[test]
+    fn a_missing_output_names_the_ones_there_are() {
+        let error = select_output(&names(&["DP-1"]), Some("DP-2")).unwrap_err();
+        assert!(error.contains("DP-2") && error.contains("DP-1"), "{error}");
+    }
+
+    #[test]
+    fn no_outputs_is_an_error() {
+        assert!(select_output(&[], None).is_err());
+        assert!(select_output(&[], Some("DP-1")).is_err());
+    }
+
+    #[test]
+    fn an_unnamed_output_cannot_be_chosen_by_name() {
+        let outputs = [None, Some("DP-1")];
+        assert_eq!(select_output(&outputs, Some("DP-1")), Ok(1));
+        // Two outputs, one unnamed: still no guessing.
+        assert!(select_output(&outputs, None).is_err());
+        // A lone unnamed output is the one output there is.
+        assert_eq!(select_output(&[None], None), Ok(0));
+    }
+
+    #[test]
+    fn a_whole_output_refuses_a_rotated_or_flipped_buffer() {
+        use wl_output::Transform;
+        assert!(transform_allowed(Some(WEnum::Value(Transform::Normal)), false));
+        assert!(transform_allowed(None, false));
+        assert!(!transform_allowed(Some(WEnum::Value(Transform::_90)), false));
+        assert!(!transform_allowed(Some(WEnum::Value(Transform::Flipped)), false));
+        assert!(!transform_allowed(Some(WEnum::Unknown(99)), false));
+    }
+
+    #[test]
+    fn a_sway_crop_needs_the_transform_event_to_say_normal() {
+        use wl_output::Transform;
+        assert!(transform_allowed(Some(WEnum::Value(Transform::Normal)), true));
+        assert!(!transform_allowed(None, true));
+        assert!(!transform_allowed(Some(WEnum::Value(Transform::_270)), true));
+    }
+
+    #[test]
+    fn xrgb_is_preferred_over_argb() {
+        use wl_shm::Format;
+        assert_eq!(
+            pick_format(&[Format::Argb8888, Format::Xrgb8888]),
+            Some(Format::Xrgb8888)
+        );
+        assert_eq!(pick_format(&[Format::Argb8888]), Some(Format::Argb8888));
+        assert_eq!(pick_format(&[Format::Rgb565, Format::Xbgr8888]), None);
+        assert_eq!(pick_format(&[]), None);
+    }
+
+    #[test]
+    fn buffer_sizes_stay_inside_wl_shm_limits() {
+        assert_eq!(buffer_bytes(1920, 1080), Some(1920 * 1080 * 4));
+        assert_eq!(buffer_bytes(0, 1080), None);
+        assert_eq!(buffer_bytes(1920, 0), None);
+        // 3 * 2^28 pixels * 4 bytes overflows a signed 32-bit size.
+        assert_eq!(buffer_bytes(1 << 15, 3 << 13), None);
+        assert_eq!(buffer_bytes(usize::MAX, 2), None);
+        // 2^15 x 2^14 x 4 bytes is exactly 2^31, one past i32::MAX.
+        assert_eq!(buffer_bytes(1 << 15, 1 << 14), None);
+        assert_eq!(buffer_bytes(1 << 15, (1 << 14) - 1), Some((1 << 15) * ((1 << 14) - 1) * 4));
+    }
+
+    #[test]
+    fn a_window_is_cut_out_of_an_unscaled_output() {
+        // A 1920x1080 output at layout (0, 0); the window at (100, 50).
+        assert_eq!(
+            crop_rect((100, 50, 640, 480), (0, 0, 1920, 1080), 1920, 1080),
+            Some((100, 50, 640, 480))
+        );
+    }
+
+    #[test]
+    fn a_window_on_a_second_output_is_relative_to_that_output() {
+        assert_eq!(
+            crop_rect((2020, 50, 640, 480), (1920, 0, 1920, 1080), 1920, 1080),
+            Some((100, 50, 640, 480))
+        );
+    }
+
+    #[test]
+    fn a_scaled_output_scales_the_cut() {
+        // Layout 1920x1080 at scale 2: a 3840x2160 picture.
+        assert_eq!(
+            crop_rect((100, 50, 640, 480), (0, 0, 1920, 1080), 3840, 2160),
+            Some((200, 100, 1280, 960))
+        );
+    }
+
+    #[test]
+    fn a_cut_is_clamped_to_the_picture() {
+        // Hanging off the right and bottom edges.
+        assert_eq!(
+            crop_rect((1800, 1000, 640, 480), (0, 0, 1920, 1080), 1920, 1080),
+            Some((1800, 1000, 120, 80))
+        );
+        // Hanging off the left and top edges.
+        assert_eq!(
+            crop_rect((-100, -50, 300, 200), (0, 0, 1920, 1080), 1920, 1080),
+            Some((0, 0, 200, 150))
+        );
+    }
+
+    #[test]
+    fn a_window_off_the_output_or_a_sliver_has_no_cut() {
+        assert_eq!(crop_rect((3000, 0, 640, 480), (0, 0, 1920, 1080), 1920, 1080), None);
+        assert_eq!(crop_rect((0, 0, 1, 480), (0, 0, 1920, 1080), 1920, 1080), None);
+        assert_eq!(crop_rect((0, 0, 640, 1), (0, 0, 1920, 1080), 1920, 1080), None);
+    }
+
+    #[test]
+    fn an_empty_screen_has_no_cut() {
+        assert_eq!(crop_rect((0, 0, 640, 480), (0, 0, 0, 1080), 1920, 1080), None);
+        assert_eq!(crop_rect((0, 0, 640, 480), (0, 0, 1920, -1), 1920, 1080), None);
     }
 }
