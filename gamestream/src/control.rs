@@ -278,7 +278,11 @@ fn run(socket: UdpSocket, key: [u8; 16], client: bool, role: Role) -> Control {
         let mut seq = 0u32;
         let mut connected = false;
         let started = Instant::now();
+        let mut disconnect_deadline = None;
         loop {
+            if disconnect_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return;
+            }
             // Everything queued to send.
             loop {
                 match outgoing_rx.try_recv() {
@@ -298,6 +302,17 @@ fn run(socket: UdpSocket, key: [u8; 16], client: bool, role: Role) -> Control {
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
+                        if disconnect_deadline.is_some() {
+                            break;
+                        }
+                        if client && connected {
+                            if let Some(p) = peer.and_then(|id| host.get_peer_mut(id)) {
+                                // Let ENet deliver queued reliable input releases before closing.
+                                p.disconnect_later(0);
+                                disconnect_deadline = Some(Instant::now() + Duration::from_secs(1));
+                                break;
+                            }
+                        }
                         if let Some(p) = peer.and_then(|id| host.get_peer_mut(id)) {
                             p.disconnect(0);
                         }
@@ -340,9 +355,10 @@ fn run(socket: UdpSocket, key: [u8; 16], client: bool, role: Role) -> Control {
                 }) => {
                     if peer == Some(id) {
                         if let Some((kind, payload)) = open(&key, !client, packet.data()) {
-                            if events_tx
-                                .send(ControlEvent::Message(kind, payload))
-                                .is_err()
+                            if disconnect_deadline.is_none()
+                                && events_tx
+                                    .send(ControlEvent::Message(kind, payload))
+                                    .is_err()
                             {
                                 return;
                             }
@@ -436,5 +452,11 @@ mod tests {
             wait(&client),
             ControlEvent::Message(TERMINATION, TERMINATION_GRACEFUL.to_be_bytes().to_vec())
         );
+        assert!(client.send(INPUT, &[42], CHANNEL_URGENT, true));
+        drop(client.events);
+        drop(client.sender);
+        assert_eq!(wait(&host), ControlEvent::Message(INPUT, vec![42]));
+        assert_eq!(wait(&host), ControlEvent::Disconnected);
+        client.thread.join().unwrap();
     }
 }
