@@ -387,7 +387,7 @@ impl Desktop {
 
     pub fn disconnect(&mut self) {
         self.release_input();
-        self.stream.stop();
+        self.stream.stop_and_join();
         self.audio.take();
     }
 }

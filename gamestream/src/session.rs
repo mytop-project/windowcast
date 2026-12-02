@@ -54,20 +54,34 @@ pub struct Stream {
     pub audio: Receiver<Vec<u8>>,
     stop: Arc<AtomicBool>,
     pub ended: Arc<AtomicBool>,
-    control: control::ControlSender,
+    control: Option<control::ControlSender>,
+    workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Stream {
     /// Sends input to the host, on the channel Moonlight uses for it.
     pub fn input(&self, event: &crate::input::Input) -> bool {
         match crate::input::encode(event) {
-            Some((packet, channel)) => self.control.send(control::INPUT, &packet, channel, true),
+            Some((packet, channel)) => self
+                .control
+                .as_ref()
+                .is_some_and(|control| control.send(control::INPUT, &packet, channel, true)),
             None => false,
         }
     }
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Wait for the old session's socket owners before resuming on the host.
+    pub fn stop_and_join(&mut self) {
+        self.stop();
+        self.control.take();
+        for worker in self.workers.drain(..) {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
     }
 }
 
@@ -291,7 +305,6 @@ pub async fn start(
     }
 
     let host = address.ip();
-    let control = Control::connect(SocketAddr::new(host, control_port), key, connect_data)?;
     let video = UdpSocket::bind(if host.is_ipv4() {
         "0.0.0.0:0"
     } else {
@@ -302,20 +315,36 @@ pub async fn start(
     } else {
         "[::]:0"
     })?;
+    video.set_read_timeout(Some(Duration::from_millis(100)))?;
+    audio.set_read_timeout(Some(Duration::from_millis(100)))?;
+    let video_ping = video.try_clone()?;
+    let audio_ping = audio.try_clone()?;
+    let Control {
+        events,
+        sender: control,
+        thread: control_thread,
+    } = Control::connect(SocketAddr::new(host, control_port), key, connect_data)?;
+    let sender = control.clone();
+    let mut workers = Vec::with_capacity(5);
     let stop = Arc::new(AtomicBool::new(false));
     let ended = Arc::new(AtomicBool::new(false));
     let (frames_tx, frames) = mpsc::sync_channel(8);
 
     // Pings to the video and audio ports, so the host knows where to send.
     {
-        let (video, audio, stop) = (video.try_clone()?, audio.try_clone()?, Arc::clone(&stop));
+        let (video, audio, stop, ended) = (
+            video_ping,
+            audio_ping,
+            Arc::clone(&stop),
+            Arc::clone(&ended),
+        );
         let (video_to, audio_to) = (
             SocketAddr::new(host, video_port),
             SocketAddr::new(host, audio_port),
         );
-        std::thread::spawn(move || {
+        workers.push(std::thread::spawn(move || {
             let mut count = 0u32;
-            while !stop.load(Ordering::SeqCst) {
+            while !stop.load(Ordering::SeqCst) && !ended.load(Ordering::SeqCst) {
                 count += 1;
                 let ping = match &ping_payload {
                     Some(payload) => {
@@ -327,27 +356,34 @@ pub async fn start(
                 };
                 let _ = video.send_to(&ping, video_to);
                 let _ = audio.send_to(&ping, audio_to);
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::park_timeout(Duration::from_millis(500));
             }
-        });
+        }));
     }
 
     // The control stream: the start messages, periodic pings, keyframe
     // requests; the host's termination ends the stream.
     let wants_keyframe = Arc::new(AtomicBool::new(false));
-    let sender = control.sender.clone();
     {
         let (stop, ended, wants_keyframe) = (
             Arc::clone(&stop),
             Arc::clone(&ended),
             Arc::clone(&wants_keyframe),
         );
-        std::thread::spawn(move || {
-            match control.events.recv_timeout(Duration::from_secs(10)) {
-                Ok(ControlEvent::Connected) => {}
-                _ => {
+        workers.push(std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
                     ended.store(true, Ordering::SeqCst);
                     return;
+                }
+                match events.recv_timeout(Duration::from_millis(20)) {
+                    Ok(ControlEvent::Connected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => {
+                        ended.store(true, Ordering::SeqCst);
+                        return;
+                    }
                 }
             }
             control.send(control::REQUEST_IDR, &[0, 0], control::CHANNEL_URGENT, true);
@@ -366,7 +402,7 @@ pub async fn start(
                     );
                     last_ping = Instant::now();
                 }
-                match control.events.recv_timeout(Duration::from_millis(20)) {
+                match events.recv_timeout(Duration::from_millis(20)) {
                     Ok(ControlEvent::Message(control::TERMINATION, _))
                     | Ok(ControlEvent::Disconnected) => break,
                     Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -374,14 +410,13 @@ pub async fn start(
                 }
             }
             ended.store(true, Ordering::SeqCst);
-        });
+        }));
     }
 
     // Video packets into frames.
     {
         let (stop, ended) = (Arc::clone(&stop), Arc::clone(&ended));
-        video.set_read_timeout(Some(Duration::from_millis(100)))?;
-        std::thread::spawn(move || {
+        workers.push(std::thread::spawn(move || {
             let mut depacketizer = Depacketizer::default();
             let cipher = encrypt_video.then(|| VideoCipher::new(&key));
             let mut buf = vec![0u8; 64 * 1024];
@@ -412,7 +447,7 @@ pub async fn start(
                     }
                 }
             }
-        });
+        }));
     }
     // Sound.
     let (audio_tx, audio_rx) = mpsc::sync_channel(256);
@@ -420,8 +455,7 @@ pub async fn start(
         let (stop, ended) = (Arc::clone(&stop), Arc::clone(&ended));
         let mut depacketizer =
             crate::audio::AudioDepacketizer::new(Some(crate::audio::AudioKey { key, key_id }));
-        audio.set_read_timeout(Some(Duration::from_millis(100)))?;
-        std::thread::spawn(move || {
+        workers.push(std::thread::spawn(move || {
             let mut buf = vec![0u8; 4096];
             while !stop.load(Ordering::SeqCst) && !ended.load(Ordering::SeqCst) {
                 let Ok((n, from)) = audio.recv_from(&mut buf) else {
@@ -434,20 +468,48 @@ pub async fn start(
                     let _ = audio_tx.try_send(opus);
                 }
             }
-        });
+        }));
     }
+    workers.push(control_thread);
     Ok(Stream {
         frames,
         audio: audio_rx,
         stop,
         ended,
-        control: sender,
+        control: Some(sender),
+        workers,
     })
 }
 
 #[cfg(test)]
 mod desktop_tests {
     use super::*;
+
+    #[test]
+    fn stop_and_join_releases_the_worker_socket_before_returning() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            while !worker_stop.load(Ordering::SeqCst) {
+                std::thread::park();
+            }
+            drop(socket);
+        });
+        let mut stream = Stream {
+            frames: mpsc::channel().1,
+            audio: mpsc::channel().1,
+            stop,
+            ended: Arc::new(AtomicBool::new(false)),
+            control: None,
+            workers: vec![worker],
+        };
+        stream.stop_and_join();
+
+        assert!(UdpSocket::bind(address).is_ok());
+        assert!(stream.workers.is_empty());
+    }
 
     #[test]
     fn desktop_media_stays_on_the_paired_address() {
