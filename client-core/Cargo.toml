@@ -28,7 +28,11 @@ opus = "0.3"
 bytes = "1"
 thiserror.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+windowcast-gamestream = { path = "../gamestream", optional = true }
+
 [features]
+desktop = ["dep:windowcast-gamestream"]
 # Kerberos sign-in with the user's tickets (needs the krb5 development
 # headers on Unix); off for Android.
 kerberos = ["windowcast-accounts/kerberos"]

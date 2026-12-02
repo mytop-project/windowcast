@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use windowcast_cli_tools::testpattern::{TestPatternSource, TestPatternWithTone, HEIGHT, WIDTH};
 use windowcast_cli_tools::H264Check;
+use windowcast_client::desktop::{Backend, DesktopInput, DesktopSession, Preference, Requirements};
 use windowcast_gamestream::client::{GameStreamClient, Host};
 use windowcast_gamestream::crypto::Credentials;
 use windowcast_gamestream::input::Input;
@@ -46,7 +47,9 @@ impl GamepadSink for Pads {
 
 impl WindowSource for Recording {
     fn list_windows(&self) -> Vec<WindowInfo> {
-        TestPatternSource.list_windows()
+        let mut windows = TestPatternSource.list_windows();
+        windows[0].title = "Desktop".into();
+        windows
     }
     fn encoders(&self) -> Vec<VideoCodec> {
         TestPatternSource.encoders()
@@ -96,7 +99,10 @@ fn our_client_streams_from_our_host() {
     });
     runtime.spawn(Arc::clone(&server).serve(http, https, rtsp));
 
-    let client = GameStreamClient::new(Credentials::generate("NVIDIA GameStream Client").unwrap());
+    let viewer = dir.join("viewer");
+    let credentials =
+        Credentials::load_or_generate(&viewer.join("gamestream"), "windowcast").unwrap();
+    let client = GameStreamClient::new(credentials);
     let host = Host {
         address: "127.0.0.1".into(),
         http_port: 47989,
@@ -118,6 +124,11 @@ fn our_client_streams_from_our_host() {
     };
     let host = client.pair(&host, "2468", "stream test").unwrap();
     assert!(typist.join().unwrap());
+    std::fs::write(
+        viewer.join("gamestream/host-127.0.0.1.der"),
+        host.cert.as_ref().unwrap(),
+    )
+    .unwrap();
     let app = client.apps(&host).unwrap()[0].id;
 
     let stream = client
@@ -277,7 +288,89 @@ fn our_client_streams_from_our_host() {
             _ => assert_eq!(got, expected),
         }
     }
-    client.cancel(&host).unwrap();
     drop(stream);
+
+    // Reopen the running desktop with the same library path the app calls.
+    // Pairing is reused. The fixture tests Opus packets above independently
+    // of the local audio device.
+    let mut desktop = DesktopSession::open(
+        &viewer,
+        "127.0.0.1".parse().unwrap(),
+        Preference::Auto,
+        Requirements {
+            audio: false,
+            input: true,
+        },
+        false,
+        |_| panic!("reconnect should reuse the pinned host"),
+    )
+    .unwrap();
+    assert_eq!(desktop.selection().backend, Backend::GameStream);
+    assert!(desktop.switch(Preference::Force(Backend::Rdp)).is_err());
+    assert!(
+        !desktop.ended(),
+        "a refused switch must keep the current stream"
+    );
+    // A fresh connection with a different saved pin must fail, even when
+    // explicitly allowed to pair. An active session retains its verified pin.
+    let pin = viewer.join("gamestream/host-127.0.0.1.der");
+    let other = Credentials::generate("unrelated server").unwrap();
+    std::fs::write(&pin, other.cert_der).unwrap();
+    assert!(DesktopSession::open(
+        &viewer,
+        "127.0.0.1".parse().unwrap(),
+        Preference::Auto,
+        desktop.requirements(),
+        true,
+        |_| panic!("a mismatched pin must not trigger pairing"),
+    )
+    .is_err());
+    desktop
+        .switch(Preference::Force(Backend::GameStream))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let picture = loop {
+        if let Some(picture) = desktop.next_picture().unwrap() {
+            break picture;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no decoded desktop picture after reconnect"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(picture.size, [WIDTH, HEIGHT]);
+    assert_eq!(picture.rgb.len(), WIDTH * HEIGHT * 3);
+
+    let first = events.lock().unwrap().len();
+    desktop.input(DesktopInput::Key {
+        keycode: 48,
+        pressed: true,
+    });
+    desktop.release_input();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if events.lock().unwrap()[first..]
+            .iter()
+            .filter_map(|event| match event {
+                InputEvent::Key {
+                    keycode: 48,
+                    pressed,
+                } => Some(*pressed),
+                _ => None,
+            })
+            .eq([true, false])
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "host did not receive a key press and release"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    drop(desktop);
+    client.cancel(&host).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }

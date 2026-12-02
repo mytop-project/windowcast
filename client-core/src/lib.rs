@@ -14,6 +14,8 @@
 //! ([`ClientSession::next_picture`]), and its input goes over RDP.
 
 mod command;
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+pub mod desktop;
 pub mod ffi;
 pub mod ffi_terminal;
 mod selector;

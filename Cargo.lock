@@ -7508,6 +7508,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "windowcast-accounts",
+ "windowcast-gamestream",
  "windowcast-identity",
  "windowcast-protocol",
  "windowcast-rdp",
@@ -7539,6 +7540,7 @@ version = "0.35.0"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
+ "openh264",
  "opus",
  "rand_core 0.6.4",
  "rcgen 0.13.2",
@@ -7552,6 +7554,7 @@ dependencies = [
  "tokio-rustls",
  "ureq",
  "windowcast-cli-tools",
+ "windowcast-client-core",
  "windowcast-fec",
  "windowcast-host",
  "windowcast-protocol",

@@ -28,7 +28,14 @@ rusty_enet = "0.4"
 # AES-GCM for the control stream.
 aes-gcm = "0.10"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+openh264 = "0.9"
+opus = "0.3"
+
 [dev-dependencies]
 windowcast-cli-tools = { path = "../cli-tools" }
 opus = "0.3"
 tokio = { workspace = true, features = ["net", "io-util", "time", "macros", "rt-multi-thread"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+windowcast-client-core = { path = "../client-core", features = ["desktop"] }

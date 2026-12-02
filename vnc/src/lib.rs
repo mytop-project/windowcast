@@ -19,6 +19,7 @@ use windowcast_host::compat::CompatProvider;
 use windowcast_host::{Picture, WindowSource};
 use windowcast_protocol::{CompatEndpoint, InputEvent, PointerButton, WindowId};
 
+pub mod client;
 pub mod keys;
 
 /// The ports VNC viewers try first (display :0 to :99).
