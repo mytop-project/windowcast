@@ -246,7 +246,12 @@ impl View {
                     self.video_error = None;
                 }
                 Ok(None) => {}
-                Err(error) => self.video_error = Some(error.to_string()),
+                Err(error) => {
+                    self.video_error = Some(error);
+                    self.texture = None;
+                    self.control = false;
+                    self.release();
+                }
             }
             ctx.request_repaint_after(Duration::from_millis(8));
         }
