@@ -2468,6 +2468,10 @@ fn feed(
                     status.encoder = encoder;
                 });
             }
+            // Sending resize metadata can yield while a viewer closes the stream.
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
             let key = is_keyframe(codec, &frame.data);
             let bytes = frame.data.len() as u64;
             control.update_stream(serial, |status| {
