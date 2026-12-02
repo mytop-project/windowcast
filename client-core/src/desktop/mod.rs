@@ -161,8 +161,38 @@ impl DesktopSession {
         let target = &mut self.targets[index];
         target.reverify()?;
         let open = target.prepare_open(self.required)?;
+        let previous = self.selection.backend;
+        let restore = selection.backend != previous && !self.ended();
         self.disconnect();
-        self.active = Some(open()?);
+        match open() {
+            Ok(active) => {
+                self.active = Some(active);
+                self.selection = selection;
+                Ok(())
+            }
+            Err(error) if restore => {
+                let message = match self.restore_backend(previous) {
+                    Ok(()) => format!(
+                        "{} could not open: {error}. Reconnected using {previous}.",
+                        selection.backend
+                    ),
+                    Err(restore_error) => format!(
+                        "{} could not open: {error}. Could not restore {previous}: {restore_error}",
+                        selection.backend
+                    ),
+                };
+                Err(message)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn restore_backend(&mut self, backend: Backend) -> Result<(), String> {
+        let (index, selection) =
+            Self::choose(&self.targets, Preference::Force(backend), self.required)?;
+        let target = &mut self.targets[index];
+        target.reverify()?;
+        self.active = Some(target.prepare_open(self.required)?()?);
         self.selection = selection;
         Ok(())
     }
@@ -338,6 +368,7 @@ mod tests {
     struct Events {
         trust_error: bool,
         preflight_error: bool,
+        open_error: bool,
         actions: Vec<&'static str>,
     }
 
@@ -380,7 +411,13 @@ mod tests {
             let events = Arc::clone(&self.0);
             let backend = self.1;
             Ok(Box::new(move || {
-                events.lock().unwrap().actions.push("open");
+                {
+                    let mut state = events.lock().unwrap();
+                    state.actions.push("open");
+                    if state.open_error {
+                        return Err("stream setup failed".into());
+                    }
+                }
                 Ok(Box::new(Fixture(events, backend)) as Box<dyn ActiveAdapter>)
             }))
         }
@@ -551,6 +588,47 @@ mod tests {
             gamestream.lock().unwrap().actions,
             ["verify pin", "verify pin", "open"]
         );
+    }
+
+    #[test]
+    fn failed_replacement_restores_only_the_original_pinned_backend() {
+        let original = Arc::new(Mutex::new(Events::default()));
+        let replacement = Arc::new(Mutex::new(Events {
+            open_error: true,
+            ..Events::default()
+        }));
+        let mut session = DesktopSession::start(
+            vec![
+                Box::new(Fixture(Arc::clone(&original), Backend::GameStream)),
+                Box::new(Fixture(Arc::clone(&replacement), Backend::Vnc)),
+            ],
+            Preference::Auto,
+            Requirements {
+                audio: false,
+                input: true,
+            },
+        )
+        .unwrap();
+        assert!(session.enable_input());
+        let key = || DesktopInput::Key {
+            keycode: 30,
+            pressed: true,
+        };
+        session.input(key());
+        let error = session.switch(Preference::Force(Backend::Vnc)).unwrap_err();
+        assert!(error.contains("Reconnected using GameStream"));
+        assert_eq!(session.selection().backend, Backend::GameStream);
+        assert!(!session.ended());
+        session.input(key());
+        assert_eq!(
+            original.lock().unwrap().actions,
+            ["open", "input", "release input", "verify pin", "open"]
+        );
+
+        original.lock().unwrap().trust_error = true;
+        let error = session.switch(Preference::Force(Backend::Vnc)).unwrap_err();
+        assert!(error.contains("certificate pin changed"));
+        assert!(session.ended());
     }
 
     #[test]
