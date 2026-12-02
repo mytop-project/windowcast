@@ -504,6 +504,36 @@ impl ClientRole {
         Ok(())
     }
 
+    /// Resumes a session that closed under the user, with the pinned
+    /// identity and never a PIN, on the schedule in `reconnect.rs`. Stops
+    /// as soon as the user connects or disconnects by hand.
+    fn reconnect_in_background(self: &Arc<Self>, address: String, generation: u64) {
+        let role = Arc::clone(self);
+        std::thread::spawn(move || {
+            let mut schedule = crate::reconnect::Reconnect::default();
+            let mut expected = generation;
+            while let Some(delay) = schedule.next_delay() {
+                std::thread::sleep(delay);
+                if role.state.lock().expect("state").generation != expected {
+                    return;
+                }
+                role.log(format!(
+                    "reconnecting to {address} (attempt {} of {})",
+                    schedule.attempts(),
+                    crate::reconnect::MAX_ATTEMPTS
+                ));
+                if role.connect(&address, None).is_ok() {
+                    return;
+                }
+                // connect() replaced the generation itself.
+                expected = role.state.lock().expect("state").generation;
+            }
+            role.state.lock().expect("state").error =
+                Some(format!("could not reconnect to {address}"));
+            role.log(format!("gave up reconnecting to {address}"));
+        });
+    }
+
     pub fn disconnect(&self) {
         #[cfg(windows)]
         self.microphone.lock().expect("microphone").take();
@@ -625,6 +655,7 @@ impl ClientRole {
                     state.session = None;
                     state.host_locked = false;
                     state.remote_input_blocked = false;
+                    let address = state.address.clone();
                     let mut streams = std::mem::take(&mut state.streams);
                     state.error = Some("the host closed the session".into());
                     drop(state);
@@ -632,6 +663,11 @@ impl ClientRole {
                         stream.close_window();
                     }
                     self.log("session closed".into());
+                    // Not a disconnect by the user (that replaces the
+                    // generation and never reaches here): resume it.
+                    if let Some(address) = address {
+                        self.reconnect_in_background(address, generation);
+                    }
                     return;
                 }
             }
