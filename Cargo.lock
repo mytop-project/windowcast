@@ -7863,6 +7863,8 @@ version = "0.39.0"
 dependencies = [
  "des",
  "rand_core 0.6.4",
+ "rcgen 0.13.2",
+ "rustls",
  "windowcast-host",
  "windowcast-protocol",
 ]

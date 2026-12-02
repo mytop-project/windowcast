@@ -11,3 +11,9 @@ windowcast-host = { path = "../host-core" }
 rand_core.workspace = true
 # DES for VNC Authentication (RustCrypto; MIT or Apache-2.0).
 des = "0.9"
+
+# Outbound RFB over an explicitly trusted TLS endpoint.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
