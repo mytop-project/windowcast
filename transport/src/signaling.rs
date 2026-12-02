@@ -341,7 +341,11 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let client = match read_hello(stream).await {
-        Err(error @ TransportError::Protocol(windowcast_protocol::ProtocolError::VersionMismatch { .. })) => {
+        Err(
+            error @ TransportError::Protocol(windowcast_protocol::ProtocolError::VersionMismatch {
+                ..
+            }),
+        ) => {
             // A viewer checks the version before using the other Hello fields.
             // Report the mismatch without disclosing the host's identity.
             let _ = write_hello(

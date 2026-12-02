@@ -4,8 +4,8 @@
 //! window through the host's own input delivery, as a windowcast
 //! session's does, and its sound is the window's own.
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use std::sync::mpsc::Sender;
 
