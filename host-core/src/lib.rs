@@ -2776,6 +2776,47 @@ mod deliver_input_tests {
         }
     }
 
+    #[test]
+    fn stopping_one_window_releases_only_its_held_controls() {
+        let recorded = Arc::new(StdMutex::new(Vec::new()));
+        let source: Arc<dyn WindowSource> = Arc::new(Recording(Arc::clone(&recorded)));
+        let (tx, worker) = spawn_input_worker::<InputCommand>(source, None);
+        let stopped = WindowId(1);
+        let sibling = WindowId(2);
+        let button = |pressed| InputEvent::PointerButton {
+            window: stopped,
+            button: PointerButton::Left,
+            pressed,
+        };
+        let key = |pressed| InputEvent::Key {
+            keycode: 30,
+            pressed,
+        };
+        tx.send(InputCommand::Deliver(button(true), Some(stopped)))
+            .unwrap();
+        tx.send(InputCommand::Deliver(key(true), Some(sibling)))
+            .unwrap();
+        tx.send(InputCommand::ReleaseWindow {
+            window: stopped,
+            last: false,
+        })
+        .unwrap();
+        tx.send(InputCommand::Deliver(key(false), Some(sibling)))
+            .unwrap();
+        drop(tx);
+        worker.join().unwrap();
+
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            vec![
+                (button(true), Some(stopped)),
+                (key(true), Some(sibling)),
+                (button(false), None),
+                (key(false), Some(sibling)),
+            ],
+        );
+    }
+
     /// A key held down, a mouse button held down, and a touch mid-gesture: all three
     /// are left pressed when the client vanishes. Dropping the sender (as happens when
     /// a session ends) must release every one of them, so nothing stays stuck on the
