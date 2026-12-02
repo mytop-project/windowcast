@@ -1094,7 +1094,8 @@ impl Drop for Stream {
 struct Guards<'a> {
     _listed: Listed<'a>,
     _microphone: StopFlag,
-    _tasks: [AbortOnDrop; 5],
+    _microphone_task: Option<AbortOnDrop>,
+    _tasks: [AbortOnDrop; 4],
     _compat: CompatSession,
     _cursor: StopFlag,
 }
@@ -1237,11 +1238,14 @@ impl<'a> Serving<'a> {
         ));
         let clipboard_guard = AbortOnDrop(clipboard_task);
         let microphone_stop = StopFlag(Arc::new(AtomicBool::new(false)));
-        let microphone_guard = AbortOnDrop(tokio::spawn(receive_microphone(
-            Arc::clone(&session),
-            Arc::clone(&host.source),
-            Arc::clone(&microphone_stop.0),
-        )));
+        let microphone_guard =
+            (decision.input != Some(false) && host.source.accepts_remote_input()).then(|| {
+                AbortOnDrop(tokio::spawn(receive_microphone(
+                    Arc::clone(&session),
+                    Arc::clone(&host.source),
+                    Arc::clone(&microphone_stop.0),
+                )))
+            });
         let rtt = Arc::new(RoundTrip::default());
         let ping_guard = AbortOnDrop(tokio::spawn(ping(Arc::clone(&session), Arc::clone(&rtt))));
         // The window list as last sent; `None` until the client asks for it.
@@ -1301,9 +1305,9 @@ impl<'a> Serving<'a> {
             _guards: Guards {
                 _listed: listed_guard,
                 _microphone: microphone_stop,
+                _microphone_task: microphone_guard,
                 _tasks: [
                     clipboard_guard,
-                    microphone_guard,
                     ping_guard,
                     windows_guard,
                     host_state_guard,
