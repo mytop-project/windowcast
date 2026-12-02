@@ -1058,8 +1058,10 @@ impl App {
 
                 ui.heading("Sessions");
                 #[cfg(target_os = "linux")]
-                self.desktop.session_ui(ui);
-                if snapshot.streams.is_empty() && snapshot.address.is_none() {
+                let desktop_open = self.desktop.session_ui(ui);
+                #[cfg(not(target_os = "linux"))]
+                let desktop_open = false;
+                if !desktop_open && snapshot.streams.is_empty() && snapshot.address.is_none() {
                     ui.label("Open a desktop or connect to a machine to start a window stream.");
                 }
                 ui.collapsing("Window viewer settings", |ui| stream_window_ui(ui, &client));

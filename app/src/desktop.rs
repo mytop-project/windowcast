@@ -523,7 +523,8 @@ impl Launcher {
         }
     }
 
-    pub(crate) fn session_ui(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn session_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut close_view = false;
         if let Some(view) = &mut self.view {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.strong(format!("{} · Desktop", view.address));
@@ -544,10 +545,16 @@ impl Launcher {
                 if let Some(error) = &view.switch_error {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
+                close_view = ui.button("Close Desktop").clicked();
             });
         } else if let Some(status) = &self.status {
             ui.label(status);
         }
+        if close_view {
+            // Dropping the session also releases any input still held on the host.
+            self.view = None;
+        }
+        self.view.is_some() || self.pending.is_some()
     }
 
     pub(crate) fn update(&mut self, ctx: &egui::Context) {
