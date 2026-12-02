@@ -1020,6 +1020,14 @@ struct WindowStreams {
     audio: Option<Stream>,
 }
 
+impl WindowStreams {
+    fn generation_for(&self, stop: &Arc<AtomicBool>) -> Option<u32> {
+        self.carriers.iter().find_map(|(generation, (_, carrier))| {
+            Arc::ptr_eq(&carrier.stop, stop).then_some(*generation)
+        })
+    }
+}
+
 /// A started stream: on the session (a track), or handed off.
 struct Started {
     /// Its row in the host's stream list, for one on the session.
@@ -1643,11 +1651,8 @@ impl Host {
                 // Retire a completed carrier before handling a queued request
                 // to reopen its window.
                 Some(finished) = serving.finished_feeds.recv() => {
-                    let generation = serving.streams.get(&finished.window).and_then(|entry| {
-                        entry.carriers.iter().find_map(|(generation, (_, carrier))| {
-                            Arc::ptr_eq(&carrier.stop, &finished.stop).then_some(*generation)
-                        })
-                    });
+                    let generation = serving.streams.get(&finished.window)
+                        .and_then(|entry| entry.generation_for(&finished.stop));
                     if let Some(generation) = generation {
                         serving.stop_carrier(finished.window, generation).await?;
                     }
@@ -2860,6 +2865,33 @@ mod announce_tests {
         control.set_announce(None);
         assert!(control.beacon(47100).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod feed_completion_tests {
+    use super::*;
+
+    #[test]
+    fn old_feed_cannot_match_a_replacement_with_the_same_generation() {
+        let mut streams = WindowStreams::default();
+        let old_stop = Arc::new(AtomicBool::new(false));
+        let replacement_stop = Arc::new(AtomicBool::new(false));
+        let stream = |stop: &Arc<AtomicBool>| Stream {
+            stop: Arc::clone(stop),
+            limits: Arc::new(std::sync::Mutex::new(StreamLimits::default())),
+            _handoff: None,
+        };
+
+        streams
+            .carriers
+            .insert(7, (BackendKind::Native, stream(&old_stop)));
+        assert_eq!(streams.generation_for(&old_stop), Some(7));
+        streams
+            .carriers
+            .insert(7, (BackendKind::Native, stream(&replacement_stop)));
+        assert_eq!(streams.generation_for(&old_stop), None);
+        assert_eq!(streams.generation_for(&replacement_stop), Some(7));
     }
 }
 
