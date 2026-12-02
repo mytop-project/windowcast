@@ -10,7 +10,7 @@ use windowcast_protocol::WindowId;
 use windows::core::{implement, Interface, HRESULT};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
@@ -50,23 +50,6 @@ struct BlobVariant {
 
 const VT_BLOB: u16 = 65;
 
-struct AudioComApartment(bool);
-
-impl Drop for AudioComApartment {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
-thread_local! {
-    // Keep the apartment alive on each audio thread and balance each successful
-    // initialization, including S_FALSE, on that same thread.
-    static AUDIO_COM: AudioComApartment =
-        AudioComApartment(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() });
-}
-
 pub struct ProcessAudio {
     client: IAudioClient,
     capture: IAudioCaptureClient,
@@ -93,8 +76,8 @@ impl ProcessAudio {
     /// Starts capturing what process `pid` and the processes it started
     /// play.
     pub fn open_process(pid: u32) -> Result<Self, String> {
-        AUDIO_COM.with(|_| {});
         unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let params = AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
                 Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
@@ -184,8 +167,8 @@ impl ProcessAudio {
 impl AudioSource for ProcessAudio {
     fn next_samples(&mut self) -> Option<Vec<i16>> {
         let mut samples = Vec::new();
-        AUDIO_COM.with(|_| {});
         unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let _ = WaitForSingleObject(self.event, Duration::from_millis(100).as_millis() as u32);
             loop {
                 let pending = match self.capture.GetNextPacketSize() {
@@ -221,7 +204,6 @@ impl AudioSource for ProcessAudio {
 
 impl Drop for ProcessAudio {
     fn drop(&mut self) {
-        let _ = AUDIO_COM.try_with(|_| {});
         unsafe {
             let _ = self.client.Stop();
             let _ = CloseHandle(self.event);
