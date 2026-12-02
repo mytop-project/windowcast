@@ -1418,6 +1418,11 @@ impl<'a> Serving<'a> {
         match input_window(&event) {
             Some(window) if self.streams.contains_key(&window) => self.focus = Some(window),
             Some(_) => return,
+            // A release can still belong to a surviving stream when the
+            // currently focused stream just closed. The input worker only
+            // delivers releases for keys it recorded, to their original window.
+            None if matches!(&event, InputEvent::Key { pressed: false, .. })
+                && !self.streams.is_empty() => {}
             None if self.focus.is_none_or(|f| !self.streams.contains_key(&f)) => return,
             None => {}
         }
