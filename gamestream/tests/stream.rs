@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use windowcast_cli_tools::testpattern::{TestPatternSource, TestPatternWithTone, HEIGHT, WIDTH};
 use windowcast_cli_tools::H264Check;
-use windowcast_gamestream::client::{GameStreamClient, Host};
+use windowcast_gamestream::client::{GameStreamClient, Host, Launch};
 use windowcast_gamestream::crypto::Credentials;
 use windowcast_gamestream::input::Input;
 use windowcast_gamestream::server::{GameStreamServer, HTTPS_PORT};
-use windowcast_gamestream::session::StreamRequest;
+use windowcast_gamestream::session::{self, StreamRequest};
 use windowcast_gamestream::windows::WindowApps;
 use windowcast_host::gamepad::GamepadSink;
 use windowcast_host::{FrameSource, WindowSource};
@@ -120,20 +120,15 @@ fn our_client_streams_from_our_host() {
     assert!(typist.join().unwrap());
     let app = client.apps(&host).unwrap()[0].id;
 
-    let stream = client
-        .stream(
-            &host,
-            app,
-            &StreamRequest {
-                width: WIDTH as u32,
-                height: HEIGHT as u32,
-                fps: 30,
-                bitrate_kbps: 2000,
-                packet_size: 1024,
-                encrypt_video: true,
-            },
-        )
-        .unwrap();
+    let request = StreamRequest {
+        width: WIDTH as u32,
+        height: HEIGHT as u32,
+        fps: 30,
+        bitrate_kbps: 2000,
+        packet_size: 1024,
+        encrypt_video: true,
+    };
+    let stream = client.stream(&host, app, &request).unwrap();
     let mut check = H264Check::new().unwrap();
     let mut frames = 0;
     let mut first_idr = None;
@@ -277,6 +272,38 @@ fn our_client_streams_from_our_host() {
             _ => assert_eq!(got, expected),
         }
     }
+    // Resume while the predecessor still owns the fixed media ports.
+    let launch = Launch {
+        app_id: app,
+        width: request.width,
+        height: request.height,
+        fps: request.fps,
+        input_key: [0x51; 16],
+        input_key_id: 9,
+        host_audio: false,
+        surround_audio_info: 196_610,
+        gamepads: 0,
+    };
+    let url = client.launch(&host, &launch, true).unwrap();
+    let resumed = runtime
+        .block_on(session::start(
+            std::net::Ipv4Addr::LOCALHOST.into(),
+            &url,
+            launch.input_key,
+            launch.input_key_id,
+            &request,
+        ))
+        .unwrap();
+    let frame = resumed
+        .frames
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    assert!(frame.idr);
+    let mut decoded = H264Check::new().unwrap();
+    decoded.decode(&frame.data).unwrap();
+    assert_eq!(decoded.dimensions, Some((WIDTH, HEIGHT)));
+    assert!(resumed.audio.recv_timeout(Duration::from_secs(5)).is_ok());
+
     client.cancel(&host).unwrap();
     drop(stream);
     let _ = std::fs::remove_dir_all(dir);
