@@ -204,14 +204,27 @@ pub async fn serve_rtsp(
         "ANNOUNCE" => match announce(&request.payload, &launch) {
             Some(config) if config.codec == 0 => {
                 if !launch.streaming.swap(true, Ordering::SeqCst) {
-                    let launch = Arc::clone(&launch);
+                    let worker_launch = Arc::clone(&launch);
                     let address = stream.peer_addr().ok();
+                    let (ready, ready_rx) = tokio::sync::oneshot::channel();
                     std::thread::spawn(move || {
-                        if let Err(e) = run(&launch, &config, apps.as_ref(), address) {
+                        if let Err(e) = run(&worker_launch, &config, apps.as_ref(), address, ready)
+                        {
                             eprintln!("gamestream: the stream ended: {e}");
                         }
-                        launch.streaming.store(false, Ordering::SeqCst);
+                        worker_launch.streaming.store(false, Ordering::SeqCst);
                     });
+                    if !matches!(
+                        tokio::time::timeout(Duration::from_secs(8), ready_rx).await,
+                        Ok(Ok(()))
+                    ) {
+                        launch.stop.store(true, Ordering::SeqCst);
+                        return rtsp::respond(
+                            &mut stream,
+                            &Message::response(503, "Media ports unavailable", cseq.as_deref()),
+                        )
+                        .await;
+                    }
                 }
                 ok()
             }
@@ -263,6 +276,7 @@ fn run(
     config: &StreamConfig,
     apps: &dyn Apps,
     rtsp_peer: Option<SocketAddr>,
+    ready: tokio::sync::oneshot::Sender<()>,
 ) -> Result<(), String> {
     let _ports = MEDIA_PORTS.lock().map_err(|_| "media port lock poisoned")?;
     if launch.stop.load(Ordering::SeqCst) {
@@ -275,23 +289,40 @@ fn run(
         key: launch.key,
         key_id: launch.key_id,
     });
-    // The client's video pings say where to send.
-    video
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .map_err(|e| e.to_string())?;
-    let started = Instant::now();
-    let mut buf = [0u8; 256];
-    let peer = loop {
-        if launch.stop.load(Ordering::SeqCst) || started.elapsed() > Duration::from_secs(15) {
-            return Err("the client never pinged the video port".into());
-        }
-        if let Ok((n, from)) = video.recv_from(&mut buf) {
-            let ping = &buf[..n];
-            let ours = ping.len() >= 16 && &ping[..16] == launch.ping_payload.as_bytes();
-            let legacy = ping == b"PING";
-            if (ours || legacy) && rtsp_peer.is_none_or(|p| p.ip() == from.ip()) {
-                break from;
+    let control = Control::listen(any(control::CONTROL_PORT), launch.key, launch.connect_data)
+        .map_err(|e| format!("control port: {e}"))?;
+    // Let the client connect only after this generation owns all its ports.
+    // An early ENet connect could be rejected by the predecessor's socket.
+    let _ = ready.send(());
+
+    let prepared = (|| {
+        video
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .map_err(|e| e.to_string())?;
+        let started = Instant::now();
+        let mut buf = [0u8; 256];
+        let peer = loop {
+            if launch.stop.load(Ordering::SeqCst) || started.elapsed() > Duration::from_secs(15) {
+                return Err("the client never pinged the video port".into());
             }
+            if let Ok((n, from)) = video.recv_from(&mut buf) {
+                let ping = &buf[..n];
+                let ours = ping.len() >= 16 && &ping[..16] == launch.ping_payload.as_bytes();
+                let legacy = ping == b"PING";
+                if (ours || legacy) && rtsp_peer.is_none_or(|p| p.ip() == from.ip()) {
+                    break from;
+                }
+            }
+        };
+        let source = apps.open(launch.app, config)?;
+        Ok((peer, source))
+    })();
+    let (peer, mut source) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            drop(control.sender);
+            let _ = control.thread.join();
+            return Err(error);
         }
     };
     println!(
@@ -311,10 +342,7 @@ fn run(
             ""
         },
     );
-    let mut source = apps.open(launch.app, config)?;
 
-    let control = Control::listen(any(control::CONTROL_PORT), launch.key, launch.connect_data)
-        .map_err(|e| format!("control port: {e}"))?;
     let audio_stop = Arc::new(AtomicBool::new(false));
     let audio_thread = {
         let stop = Arc::clone(&audio_stop);
