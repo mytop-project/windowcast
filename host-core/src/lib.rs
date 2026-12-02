@@ -1639,7 +1639,9 @@ impl Host {
         let mut serving = Serving::open(self, stream, address, session, pairing).await?;
         loop {
             tokio::select! {
-                message = serving.session.recv_control() => serving.handle(message?).await?,
+                biased;
+                // Retire a completed carrier before handling a queued request
+                // to reopen its window.
                 Some(finished) = serving.finished_feeds.recv() => {
                     let generation = serving.streams.get(&finished.window).and_then(|entry| {
                         entry.carriers.iter().find_map(|(generation, (_, carrier))| {
@@ -1650,6 +1652,7 @@ impl Host {
                         serving.stop_carrier(finished.window, generation).await?;
                     }
                 }
+                message = serving.session.recv_control() => serving.handle(message?).await?,
             }
         }
     }
