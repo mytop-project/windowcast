@@ -2074,7 +2074,7 @@ const CLIPBOARD_POLL: Duration = Duration::from_millis(500);
 /// How often the pointer is looked at while a window streams.
 const CURSOR_POLL: Duration = Duration::from_millis(16);
 
-/// Stops a session's pointer thread when dropped.
+/// Stops a session's worker thread when dropped.
 struct StopFlag(Arc<AtomicBool>);
 
 impl Drop for StopFlag {
@@ -2559,7 +2559,9 @@ fn feed(
 /// (a sink may block).
 async fn receive_microphone(session: Arc<Session>, source: Arc<dyn WindowSource>) {
     use windowcast_transport::RemoteTrack;
+    let mut decoders = tokio::task::JoinSet::new();
     while let Ok(track) = session.next_remote_track().await {
+        while decoders.try_join_next().is_some() {}
         let RemoteTrack::Microphone(mut remote) = track else {
             continue;
         };
@@ -2582,21 +2584,26 @@ async fn receive_microphone(session: Arc<Session>, source: Arc<dyn WindowSource>
         let Ok(mut decoder) = opus::Decoder::new(audio::RATE, opus::Channels::Stereo) else {
             continue;
         };
-        let (samples_tx, samples_rx) = std::sync::mpsc::channel::<Vec<i16>>();
+        let (samples_tx, samples_rx) = std::sync::mpsc::sync_channel::<Vec<i16>>(4);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let playback_stopped = Arc::clone(&stopped);
         std::thread::spawn(move || {
             for samples in samples_rx {
+                if playback_stopped.load(Ordering::SeqCst) {
+                    break;
+                }
                 sink.play(&samples);
             }
         });
-        tokio::spawn(async move {
+        let playback = StopFlag(stopped);
+        decoders.spawn(async move {
+            let _playback = playback;
             let mut pcm = vec![0i16; 5760 * audio::CHANNELS];
             while let Ok(packet) = remote.next_packet().await {
                 if let Ok(frames) = decoder.decode(&packet.data, &mut pcm, false) {
-                    if samples_tx
-                        .send(pcm[..frames * audio::CHANNELS].to_vec())
-                        .is_err()
-                    {
-                        return;
+                    match samples_tx.try_send(pcm[..frames * audio::CHANNELS].to_vec()) {
+                        Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return,
                     }
                 }
             }
