@@ -4,6 +4,7 @@
 //! Windows converts it to 48 kHz stereo 16-bit for us.
 
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -22,19 +23,37 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("{what}: {e}")
 }
 
+// The waiting worker and the completion callback share this event. The
+// callback may still run after the worker times out.
+struct ActivationEvent(isize);
+
+impl ActivationEvent {
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.0 as *mut _)
+    }
+}
+
+impl Drop for ActivationEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.handle());
+        }
+    }
+}
+
 /// Signals an event when the asynchronous activation completes.
 #[implement(
     IActivateAudioInterfaceCompletionHandler,
     windows::Win32::System::Com::IAgileObject
 )]
-struct Activated(isize);
+struct Activated(Arc<ActivationEvent>);
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
     fn ActivateCompleted(
         &self,
         _: windows::core::Ref<'_, IActivateAudioInterfaceAsyncOperation>,
     ) -> windows::core::Result<()> {
-        unsafe { SetEvent(HANDLE(self.0 as *mut _)) }
+        unsafe { SetEvent(self.0.handle()) }
     }
 }
 
@@ -172,8 +191,9 @@ impl Capture {
                 data: &params as *const AUDIOCLIENT_ACTIVATION_PARAMS as *const u8,
             };
             let done = CreateEventW(None, false, false, None).map_err(err("event"))?;
+            let done = Arc::new(ActivationEvent(done.0 as isize));
             let handler: IActivateAudioInterfaceCompletionHandler =
-                Activated(done.0 as isize).into();
+                Activated(Arc::clone(&done)).into();
             let operation = ActivateAudioInterfaceAsync(
                 VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
                 &IAudioClient::IID,
@@ -181,8 +201,7 @@ impl Capture {
                 &handler,
             )
             .map_err(err("process loopback (needs Windows 10 2004 or later)"))?;
-            let waited = WaitForSingleObject(done, 5000);
-            let _ = CloseHandle(done);
+            let waited = WaitForSingleObject(done.handle(), 5000);
             if waited != WAIT_OBJECT_0 {
                 return Err("the audio activation did not finish".into());
             }
