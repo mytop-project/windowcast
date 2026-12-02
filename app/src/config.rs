@@ -182,6 +182,8 @@ impl RemoteAppSettings {
 pub struct ClientSettings {
     /// Hosts this client paired with, newest first.
     pub saved: Vec<SavedHost>,
+    /// Saved host identities pinned to the Favorites page.
+    pub favorites: Vec<String>,
     /// The user's backend rules (per-app overrides), before the defaults.
     pub rules: Vec<BackendRule>,
     /// Show a streamed window's dialogs, popups and menus as they open,

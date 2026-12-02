@@ -121,6 +121,7 @@ pub struct Outgoing {
 pub struct Control {
     pub events: Receiver<ControlEvent>,
     pub sender: ControlSender,
+    pub(crate) thread: std::thread::JoinHandle<()>,
 }
 
 /// How long the control thread waits on its socket when nothing arrives and
@@ -244,7 +245,7 @@ fn run(socket: UdpSocket, key: [u8; 16], client: bool, role: Role) -> Control {
     let (events_tx, events) = mpsc::channel();
     let (outgoing, outgoing_rx) = mpsc::channel::<Outgoing>();
     let waker = Arc::new(Waker::for_socket(&socket));
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let Ok(mut host) = Host::new(
             socket,
             HostSettings {
@@ -363,6 +364,7 @@ fn run(socket: UdpSocket, key: [u8; 16], client: bool, role: Role) -> Control {
     });
     Control {
         events,
+        thread,
         sender: ControlSender {
             queue: outgoing,
             waker,

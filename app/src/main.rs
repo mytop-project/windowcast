@@ -17,6 +17,7 @@
 //! [--listen ADDR:PORT] [--no-window] [--connect ADDR [--pin PIN]
 //! [--stream APP_OR_TITLE] [--fullscreen] [--display N] [--codec h264|h265|av1]]`
 //! or `windowcast-app --open-pairing [--data-dir DIR]`
+//! or, on Linux, `windowcast-app --open-desktop HOST [--protocol BACKEND] [--pair]`
 //! or `windowcast-app secure-screen install|enable|disable|uninstall|status`
 //!
 //! `--no-window` runs a host without its window (the PIN is printed).
@@ -28,6 +29,8 @@
 
 mod client;
 mod config;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod gui;
 mod host;
 mod platform;
@@ -99,6 +102,14 @@ fn parse() -> Args {
 
 fn main() {
     let command: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    if command.first().is_some_and(|arg| arg == "--open-desktop") {
+        if let Err(error) = desktop::run(&command[1..]) {
+            eprintln!("windowcast-app: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if command.first().map(String::as_str) == Some("secure-screen") {
         if let Err(error) = secure_screen::run(&command[1..]) {
             eprintln!("windowcast-app: {error}");
@@ -181,7 +192,7 @@ fn main() {
             std::thread::park();
         }
     }
-    if let Err(e) = gui::run(roles, host, client) {
+    if let Err(e) = gui::run(roles, host, client, &data_dir) {
         eprintln!("window: {e}");
         std::process::exit(1);
     }

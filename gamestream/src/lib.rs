@@ -24,6 +24,8 @@ pub mod client;
 pub mod compat;
 pub mod control;
 pub mod crypto;
+#[cfg(target_os = "linux")]
+pub mod desktop;
 pub mod fec;
 pub mod input;
 pub mod pairing;

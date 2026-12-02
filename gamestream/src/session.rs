@@ -94,6 +94,16 @@ fn rtsp_address(session_url: &str, fallback: IpAddr) -> Result<SocketAddr, GameS
     Ok(SocketAddr::new(fallback, port))
 }
 
+/// Desktop media must stay on the address whose host certificate was pinned.
+pub(crate) fn verify_desktop_address(url: &str, paired: IpAddr) -> Result<(), GameStreamError> {
+    if rtsp_address(url, paired)?.ip() != paired {
+        return Err(GameStreamError::Rtsp(
+            "Desktop media was redirected away from the paired host",
+        ));
+    }
+    Ok(())
+}
+
 fn port_of(response: &Message, fallback: u16) -> u16 {
     response
         .option("Transport")
@@ -433,4 +443,17 @@ pub async fn start(
         ended,
         control: sender,
     })
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_media_stays_on_the_paired_address() {
+        let paired = "192.0.2.1".parse().unwrap();
+        assert!(verify_desktop_address("rtsp://192.0.2.1:48010", paired).is_ok());
+        assert!(verify_desktop_address("rtsp://192.0.2.2:48010", paired).is_err());
+        assert!(verify_desktop_address("rtsp://[2001:db8::1]:48010", paired).is_err());
+    }
 }

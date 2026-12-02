@@ -7623,6 +7623,7 @@ dependencies = [
  "tokio",
  "windowcast-accounts",
  "windowcast-discovery",
+ "windowcast-gamestream",
  "windowcast-identity",
  "windowcast-protocol",
  "windowcast-rdp",
@@ -7666,6 +7667,7 @@ version = "0.39.0"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
+ "openh264",
  "opus",
  "rand_core 0.6.4",
  "rcgen 0.13.2",
@@ -7679,6 +7681,7 @@ dependencies = [
  "tokio-rustls",
  "ureq",
  "windowcast-cli-tools",
+ "windowcast-client-core",
  "windowcast-fec",
  "windowcast-host",
  "windowcast-protocol",
@@ -7783,7 +7786,7 @@ dependencies = [
 
 [[package]]
 name = "windowcast-record"
-version = "0.37.0"
+version = "0.39.0"
 dependencies = [
  "opus",
  "thiserror 1.0.69",

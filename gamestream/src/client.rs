@@ -169,13 +169,20 @@ impl GameStreamClient {
 
     /// `serverinfo` over plain HTTP: no pairing needed.
     pub fn server_info(&self, host: &Host) -> Result<ServerInfo, GameStreamError> {
-        let answer = self.plain(host, "serverinfo", &[], TIMEOUT)?;
-        xml::ok(&answer)?;
-        let number = |name: &str| xml::text(&answer, name).and_then(|v| v.parse::<i64>().ok());
+        Self::parse_server_info(&self.plain(host, "serverinfo", &[], TIMEOUT)?)
+    }
+
+    pub(crate) fn trusted_server_info(&self, host: &Host) -> Result<ServerInfo, GameStreamError> {
+        Self::parse_server_info(&self.secure(host, "serverinfo", &[], TIMEOUT)?)
+    }
+
+    fn parse_server_info(answer: &str) -> Result<ServerInfo, GameStreamError> {
+        xml::ok(answer)?;
+        let number = |name: &str| xml::text(answer, name).and_then(|v| v.parse::<i64>().ok());
         Ok(ServerInfo {
-            hostname: xml::text(&answer, "hostname").unwrap_or_default(),
-            app_version: xml::text(&answer, "appversion").unwrap_or_default(),
-            unique_id: xml::text(&answer, "uniqueid").unwrap_or_default(),
+            hostname: xml::text(answer, "hostname").unwrap_or_default(),
+            app_version: xml::text(answer, "appversion").unwrap_or_default(),
+            unique_id: xml::text(answer, "uniqueid").unwrap_or_default(),
             https_port: number("HttpsPort").map_or(47984, |p| p as u16),
             paired: number("PairStatus") == Some(1),
             current_game: number("currentgame").unwrap_or(0) as u32,
@@ -270,6 +277,43 @@ impl GameStreamClient {
         app: u32,
         request: &crate::session::StreamRequest,
     ) -> Result<crate::session::Stream, GameStreamError> {
+        self.start_stream(host, app, request, false)
+    }
+
+    /// Resumes only if the pinned host reports this application as running.
+    /// GameStream reports the active application before the resume request.
+    pub(crate) fn stream_desktop(
+        &self,
+        host: &Host,
+        app: u32,
+        request: &crate::session::StreamRequest,
+    ) -> Result<crate::session::Stream, GameStreamError> {
+        self.start_stream(host, app, request, true)
+    }
+
+    fn start_stream(
+        &self,
+        host: &Host,
+        app: u32,
+        request: &crate::session::StreamRequest,
+        desktop: bool,
+    ) -> Result<crate::session::Stream, GameStreamError> {
+        let address: std::net::IpAddr = host
+            .address
+            .trim_matches(['[', ']'])
+            .parse()
+            .map_err(|_| GameStreamError::Rtsp("the host's address is not an IP address"))?;
+        let resume = if desktop {
+            let running = self.trusted_server_info(host)?.current_game;
+            if running != 0 && running != app {
+                return Err(GameStreamError::Pairing(
+                    "another application is active on the host",
+                ));
+            }
+            running == app
+        } else {
+            false
+        };
         let key: [u8; 16] = crate::crypto::random();
         let key_id = u32::from_le_bytes(crate::crypto::random()) & 0x7fff_ffff;
         let launch = Launch {
@@ -283,12 +327,15 @@ impl GameStreamClient {
             surround_audio_info: 196_610,
             gamepads: 0,
         };
-        let url = self.launch(host, &launch, false)?;
-        let address: std::net::IpAddr = host
-            .address
-            .trim_matches(['[', ']'])
-            .parse()
-            .map_err(|_| GameStreamError::Rtsp("the host's address is not an IP address"))?;
+        let url = self.launch(host, &launch, resume)?;
+        if desktop {
+            crate::session::verify_desktop_address(&url, address)?;
+            if self.trusted_server_info(host)?.current_game != app {
+                return Err(GameStreamError::Pairing(
+                    "the host did not start the requested Desktop",
+                ));
+            }
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

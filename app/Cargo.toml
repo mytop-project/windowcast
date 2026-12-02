@@ -33,6 +33,7 @@ eframe = { version = "0.33", default-features = false, features = ["default_font
 windowcast-client-windows = { path = "../client-windows" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+windowcast-client-core = { path = "../client-core", features = ["desktop"] }
 windowcast-agent-linux = { path = "../agent-linux" }
 
 [target.'cfg(windows)'.dependencies]

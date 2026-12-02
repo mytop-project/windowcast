@@ -21,7 +21,12 @@ const LOCKED_HOST: &str = "This PC is locked; its windows keep streaming. Input 
 
 type Role<T> = Option<Result<Arc<T>, String>>;
 
-pub fn run(roles: Roles, host: Role<HostRole>, client: Role<ClientRole>) -> Result<(), String> {
+pub fn run(
+    roles: Roles,
+    host: Role<HostRole>,
+    client: Role<ClientRole>,
+    _data_dir: &std::path::Path,
+) -> Result<(), String> {
     let title = match roles {
         Roles::Client => "windowcast client",
         _ => "windowcast host",
@@ -37,6 +42,8 @@ pub fn run(roles: Roles, host: Role<HostRole>, client: Role<ClientRole>) -> Resu
         host,
         client,
         address: "127.0.0.1:47100".into(),
+        #[cfg(target_os = "linux")]
+        desktop_address: String::new(),
         pin: String::new(),
         username: String::new(),
         password: String::new(),
@@ -48,9 +55,20 @@ pub fn run(roles: Roles, host: Role<HostRole>, client: Role<ClientRole>) -> Resu
         compat_window: 0,
         moonlight_pin: String::new(),
         show_client: true,
+        client_page: ClientPage::Favorites,
+        #[cfg(target_os = "linux")]
+        desktop: crate::desktop::Launcher::new(_data_dir.to_path_buf()),
         error: None,
     };
     eframe::run_native(title, options, Box::new(|_| Ok(Box::new(app)))).map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientPage {
+    Favorites,
+    Machines,
+    Apps,
+    Sessions,
 }
 
 struct App {
@@ -58,6 +76,8 @@ struct App {
     host: Role<HostRole>,
     client: Role<ClientRole>,
     address: String,
+    #[cfg(target_os = "linux")]
+    desktop_address: String,
     pin: String,
     /// Signing in with an account on the client.
     username: String,
@@ -75,6 +95,9 @@ struct App {
     moonlight_pin: String,
     /// The client window, when both roles run (closing it hides it).
     show_client: bool,
+    client_page: ClientPage,
+    #[cfg(target_os = "linux")]
+    desktop: crate::desktop::Launcher,
     error: Option<String>,
 }
 
@@ -82,6 +105,8 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(100));
         self.terminal_windows(ctx);
+        #[cfg(target_os = "linux")]
+        self.desktop.update(ctx);
         match self.roles {
             Roles::Client => {
                 egui::CentralPanel::default().show(ctx, |ui| self.client_ui(ui));
@@ -746,44 +771,94 @@ impl App {
         };
         let snapshot: ClientSnapshot = client.snapshot();
         let config = client.store().get().client;
+        ui.horizontal_wrapped(|ui| {
+            for (page, label) in [
+                (ClientPage::Favorites, "Favorites"),
+                (ClientPage::Machines, "Machines"),
+                (ClientPage::Apps, "Apps"),
+                (ClientPage::Sessions, "Sessions"),
+            ] {
+                ui.selectable_value(&mut self.client_page, page, RichText::new(label).strong());
+            }
+        });
+        ui.separator();
         egui::ScrollArea::vertical()
             .id_salt("client")
             .show(ui, |ui| {
-                ui.heading("Connection");
-                ui.label(
-                    RichText::new(format!("This client: identity {}", short(&snapshot.identity)))
-                        .weak(),
-                );
+                if self.client_page == ClientPage::Favorites {
+                    ui.heading("Favorites");
+                    if config.favorites.is_empty() {
+                        ui.label("Pin a saved machine to keep it here.");
+                        if ui.button("Browse machines").clicked() {
+                            self.client_page = ClientPage::Machines;
+                        }
+                    }
+                    for saved in config.saved.iter().filter(|host| config.favorites.contains(&host.host_id)) {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.strong(&saved.address);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Connect").clicked() {
+                                    self.address = saved.address.clone();
+                                    self.client_page = ClientPage::Machines;
+                                    client.connect_in_background(saved.address.clone(), None);
+                                }
+                                if ui.button("Unpin").clicked() {
+                                    client.store().update(|config| config.client.favorites.retain(|id| id != &saved.host_id));
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                    return;
+                }
+
+                if self.client_page == ClientPage::Machines {
+                ui.heading("Machines");
                 if let Some(address) = &snapshot.address {
-                    ui.horizontal(|ui| {
-                        ui.label(format!(
-                            "Connected to {address} (host {}){}",
-                            short(snapshot.host_id.as_deref().unwrap_or("")),
-                            if snapshot.paired { ", paired just now" } else { "" }
-                        ));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(address);
+                        ui.label(if snapshot.paired { "Paired just now" } else { "Connected" });
                         if let Some(rtt) = snapshot.rtt_ms {
-                            ui.label(RichText::new(format!("round trip {rtt:.1} ms")).weak());
+                            ui.label(format!("{rtt:.0} ms"));
+                        }
+                        if ui.button("Browse Windows").clicked() {
+                            self.client_page = ClientPage::Apps;
                         }
                         if ui.button("Disconnect").clicked() {
                             client.disconnect();
                         }
                     });
-                } else if snapshot.connecting {
-                    ui.label("Connecting...");
-                } else {
-                    ui.label(RichText::new("Not connected.").weak());
-                }
-                for saved in &config.saved {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} - {}", saved.address, short(&saved.host_id)));
-                        if ui.button("Connect").clicked() {
-                            client.connect_in_background(saved.address.clone(), None);
-                        }
-                        if ui.button("Forget").clicked() {
-                            let _ = client.forget(&saved.host_id);
+                    ui.collapsing("Connection details", |ui| {
+                        ui.label(format!("This device: {}", snapshot.identity));
+                        if let Some(host_id) = &snapshot.host_id {
+                            ui.label(format!("Trusted host: {host_id}"));
                         }
                     });
+                } else if snapshot.connecting {
+                    ui.label("Connecting…");
                 }
+                for saved in &config.saved {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.strong(&saved.address);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Connect").clicked() {
+                                self.address = saved.address.clone();
+                                client.connect_in_background(saved.address.clone(), None);
+                            }
+                            if !config.favorites.contains(&saved.host_id) && ui.button("Pin to Favorites").clicked() {
+                                client.store().update(|config| config.client.favorites.push(saved.host_id.clone()));
+                            }
+                            if ui.button("Forget").clicked() && client.forget(&saved.host_id).is_ok() {
+                                client.store().update(|config| config.client.favorites.retain(|id| id != &saved.host_id));
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+                ui.add_space(6.0);
+                ui.strong("Connect by address");
                 ui.horizontal(|ui| {
                     ui.label("Host");
                     ui.add(egui::TextEdit::singleline(&mut self.address).desired_width(160.0));
@@ -799,6 +874,18 @@ impl App {
                         self.pin.clear();
                     }
                 });
+                #[cfg(target_os = "linux")]
+                {
+                    ui.horizontal(|ui| {
+                        ui.label("Desktop host");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.desktop_address)
+                                .desired_width(160.0)
+                                .hint_text("Hostname or IP"),
+                        );
+                    });
+                    self.desktop.controls(ui, &self.desktop_address);
+                }
                 ui.horizontal(|ui| {
                     ui.label("Or sign in");
                     ui.add(
@@ -879,14 +966,17 @@ impl App {
                     ui.colored_label(ui.visuals().warn_fg_color, LOCKED_HOST);
                 }
                 self.private_session_ui(ui, &client, &snapshot);
-                ui.separator();
+                return;
+                }
 
-                ui.heading("Stream windows");
-                stream_window_ui(ui, &client);
-                ui.separator();
-
-                self.terminals_ui(ui, &client, snapshot.address.is_some());
-                ui.separator();
+                if self.client_page == ClientPage::Apps {
+                    ui.heading("Apps");
+                    ui.strong("Published apps");
+                    ui.label("App catalogs are unavailable in this build.");
+                    ui.separator();
+                    ui.collapsing("Remote launch and terminals", |ui| {
+                        self.terminals_ui(ui, &client, snapshot.address.is_some());
+                    });
 
                 ui.horizontal(|ui| {
                     ui.heading("Host windows");
@@ -963,6 +1053,16 @@ impl App {
                         ui.end_row();
                     }
                 });
+                return;
+                }
+
+                ui.heading("Sessions");
+                #[cfg(target_os = "linux")]
+                self.desktop.session_ui(ui);
+                if snapshot.streams.is_empty() && snapshot.address.is_none() {
+                    ui.label("Open a desktop or connect to a machine to start a window stream.");
+                }
+                ui.collapsing("Window viewer settings", |ui| stream_window_ui(ui, &client));
                 ui.separator();
 
                 ui.horizontal(|ui| {
@@ -980,7 +1080,14 @@ impl App {
                 }
                 for stream in &snapshot.streams {
                     let stats = &stream.stats;
-                    ui.label(RichText::new(clip(&stream.title, 70)).strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(clip(&stream.title, 70)).strong());
+                        if ui.button("Stop stream").clicked() {
+                            if let Err(error) = client.stop_stream(stream.window) {
+                                client.log(format!("could not stop stream: {error}"));
+                            }
+                        }
+                    });
                     let served = stream.backend.map_or("waiting", backend_name);
                     let asked = stream.requested.map_or("?", backend_name);
                     ui.label(format!(
