@@ -432,9 +432,10 @@ fn send_audio(
     rtsp_peer: Option<SocketAddr>,
     stop: &AtomicBool,
 ) {
-    socket
-        .set_read_timeout(Some(Duration::from_millis(100)))
-        .ok();
+    if let Err(error) = socket.set_read_timeout(Some(Duration::from_millis(100))) {
+        eprintln!("gamestream: could not prepare audio ping timeout: {error}");
+        return;
+    }
     let mut buf = [0u8; 256];
     let peer = loop {
         if stop.load(Ordering::SeqCst) {
