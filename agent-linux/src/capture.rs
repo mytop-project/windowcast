@@ -299,10 +299,18 @@ impl Capture {
         bind_outputs(&globals, &qh, &mut state);
         queue.roundtrip(&mut state).map_err(wayland)?;
         queue.roundtrip(&mut state).map_err(wayland)?;
-        Ok(state.outputs.into_iter().filter_map(|(_, name)| name).collect())
+        Ok(state
+            .outputs
+            .into_iter()
+            .filter_map(|(_, name)| name)
+            .collect())
     }
 
-    fn open_output(conn: Connection, generation: Option<u64>, wanted: Option<&str>) -> Result<Self> {
+    fn open_output(
+        conn: Connection,
+        generation: Option<u64>,
+        wanted: Option<&str>,
+    ) -> Result<Self> {
         let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(wayland)?;
         let qh = queue.handle();
         let manager: ExtImageCopyCaptureManagerV1 = globals
@@ -375,7 +383,11 @@ impl Capture {
         if !capture.grant_alive() {
             return Err("the compositor revoked the capture grant during startup".into());
         }
-        let target = capture.state.toplevels.by_object.get(&capture.target.object)
+        let target = capture
+            .state
+            .toplevels
+            .by_object
+            .get(&capture.target.object)
             .ok_or("the granted window closed during capture setup")?;
         let buffer = capture.back.as_ref().ok_or("no capture buffer")?;
         let window = WindowInfo {
@@ -522,7 +534,11 @@ impl Capture {
     }
 
     fn require_target(&self) -> Result<()> {
-        if self.target.generation.is_some_and(|generation| generation != display::generation()) {
+        if self
+            .target
+            .generation
+            .is_some_and(|generation| generation != display::generation())
+        {
             return Err("the compositor session changed".into());
         }
         if self.whole_output {
@@ -641,7 +657,8 @@ impl Capture {
                 }
                 if self.back.is_none() {
                     if let Some(front) = self.front.as_ref() {
-                        self.back = Some(self.new_buffer(front.width, front.height, front.format)?);
+                        self.back =
+                            Some(self.new_buffer(front.width, front.height, front.format)?);
                     }
                 }
                 if let Some(buffer) = self.back.as_ref() {
@@ -845,7 +862,12 @@ fn cut_rect(
         .find(|(name, _)| name == output)?
         .1;
     crop_rect(
-        (window.rect.x, window.rect.y, window.rect.width, window.rect.height),
+        (
+            window.rect.x,
+            window.rect.y,
+            window.rect.width,
+            window.rect.height,
+        ),
         (screen.x, screen.y, screen.width, screen.height),
         width,
         height,
@@ -902,7 +924,10 @@ mod tests {
     #[test]
     fn several_outputs_are_never_guessed() {
         let error = select_output(&names(&["DP-1", "HDMI-A-1"]), None).unwrap_err();
-        assert!(error.contains("DP-1") && error.contains("HDMI-A-1"), "{error}");
+        assert!(
+            error.contains("DP-1") && error.contains("HDMI-A-1"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -940,19 +965,34 @@ mod tests {
     #[test]
     fn a_whole_output_refuses_a_rotated_or_flipped_buffer() {
         use wl_output::Transform;
-        assert!(transform_allowed(Some(WEnum::Value(Transform::Normal)), false));
+        assert!(transform_allowed(
+            Some(WEnum::Value(Transform::Normal)),
+            false
+        ));
         assert!(transform_allowed(None, false));
-        assert!(!transform_allowed(Some(WEnum::Value(Transform::_90)), false));
-        assert!(!transform_allowed(Some(WEnum::Value(Transform::Flipped)), false));
+        assert!(!transform_allowed(
+            Some(WEnum::Value(Transform::_90)),
+            false
+        ));
+        assert!(!transform_allowed(
+            Some(WEnum::Value(Transform::Flipped)),
+            false
+        ));
         assert!(!transform_allowed(Some(WEnum::Unknown(99)), false));
     }
 
     #[test]
     fn a_sway_crop_needs_the_transform_event_to_say_normal() {
         use wl_output::Transform;
-        assert!(transform_allowed(Some(WEnum::Value(Transform::Normal)), true));
+        assert!(transform_allowed(
+            Some(WEnum::Value(Transform::Normal)),
+            true
+        ));
         assert!(!transform_allowed(None, true));
-        assert!(!transform_allowed(Some(WEnum::Value(Transform::_270)), true));
+        assert!(!transform_allowed(
+            Some(WEnum::Value(Transform::_270)),
+            true
+        ));
     }
 
     #[test]
@@ -977,7 +1017,10 @@ mod tests {
         assert_eq!(buffer_bytes(usize::MAX, 2), None);
         // 2^15 x 2^14 x 4 bytes is exactly 2^31, one past i32::MAX.
         assert_eq!(buffer_bytes(1 << 15, 1 << 14), None);
-        assert_eq!(buffer_bytes(1 << 15, (1 << 14) - 1), Some((1 << 15) * ((1 << 14) - 1) * 4));
+        assert_eq!(
+            buffer_bytes(1 << 15, (1 << 14) - 1),
+            Some((1 << 15) * ((1 << 14) - 1) * 4)
+        );
     }
 
     #[test]
@@ -1022,14 +1065,29 @@ mod tests {
 
     #[test]
     fn a_window_off_the_output_or_a_sliver_has_no_cut() {
-        assert_eq!(crop_rect((3000, 0, 640, 480), (0, 0, 1920, 1080), 1920, 1080), None);
-        assert_eq!(crop_rect((0, 0, 1, 480), (0, 0, 1920, 1080), 1920, 1080), None);
-        assert_eq!(crop_rect((0, 0, 640, 1), (0, 0, 1920, 1080), 1920, 1080), None);
+        assert_eq!(
+            crop_rect((3000, 0, 640, 480), (0, 0, 1920, 1080), 1920, 1080),
+            None
+        );
+        assert_eq!(
+            crop_rect((0, 0, 1, 480), (0, 0, 1920, 1080), 1920, 1080),
+            None
+        );
+        assert_eq!(
+            crop_rect((0, 0, 640, 1), (0, 0, 1920, 1080), 1920, 1080),
+            None
+        );
     }
 
     #[test]
     fn an_empty_screen_has_no_cut() {
-        assert_eq!(crop_rect((0, 0, 640, 480), (0, 0, 0, 1080), 1920, 1080), None);
-        assert_eq!(crop_rect((0, 0, 640, 480), (0, 0, 1920, -1), 1920, 1080), None);
+        assert_eq!(
+            crop_rect((0, 0, 640, 480), (0, 0, 0, 1080), 1920, 1080),
+            None
+        );
+        assert_eq!(
+            crop_rect((0, 0, 640, 480), (0, 0, 1920, -1), 1920, 1080),
+            None
+        );
     }
 }
