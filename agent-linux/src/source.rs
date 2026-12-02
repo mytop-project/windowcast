@@ -516,6 +516,13 @@ impl FrameSource for WindowStream {
             });
             match encoded {
                 Ok(Some(data)) => {
+                    // Encoding may finish after the viewer disconnects or the compositor
+                    // revokes a private grant. Drop that frame instead of handing it off.
+                    if stop.load(Ordering::Relaxed)
+                        || (self.grant_alive.is_some() && !self.capture.grant_alive())
+                    {
+                        return None;
+                    }
                     let duration = self.last_sent.elapsed();
                     self.last_sent = Instant::now();
                     return Some(EncodedFrame {
