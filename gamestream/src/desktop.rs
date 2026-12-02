@@ -416,7 +416,17 @@ impl PreparedPlayback {
     fn new() -> io::Result<Self> {
         let decoder =
             opus::Decoder::new(48_000, opus::Channels::Stereo).map_err(io::Error::other)?;
-        let child = Command::new("pw-cat")
+        let help = Command::new("pw-cat").arg("--help").output()?;
+        let supports_raw = [&help.stdout, &help.stderr]
+            .iter()
+            .any(|text| text.windows(b"--raw".len()).any(|word| word == b"--raw"));
+        let mut player = Command::new("pw-cat");
+        // Current PipeWire needs explicit raw mode. Older pw-cat versions
+        // treat PCM on stdin as raw without this option.
+        if supports_raw {
+            player.arg("--raw");
+        }
+        let child = player
             .args([
                 "--playback",
                 "--rate",
