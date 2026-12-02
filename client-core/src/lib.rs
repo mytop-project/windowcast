@@ -2184,7 +2184,12 @@ async fn pump_events(
                     shape,
                 },
             ),
-            ControlMessage::Clipboard(text) => Event::Clipboard { text },
+            ControlMessage::Clipboard(text) => {
+                if shared.remote_input_blocked.load(Ordering::Relaxed) {
+                    continue;
+                }
+                Event::Clipboard { text }
+            }
             ControlMessage::SshCertificateResponse(answer) => match answer {
                 Ok(certificate) => Event::SshCertificate {
                     certificate: Some(certificate),
