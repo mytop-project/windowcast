@@ -159,8 +159,9 @@ given with them. Gamepads are different by nature: a session's pads are
 virtual devices on the whole host (ViGEmBus or uinput), read by whatever
 application reads pads, so they are accepted only while the session
 streams a window and only while the host allows input, and they are
-unplugged when the session ends. The clipboard is shared both ways while
-a session is open.
+unplugged when the session ends. The clipboard is shared both ways when
+the session policy and capture source allow remote input. View-only
+sessions neither read nor write the host clipboard.
 
 ## Compatibility mode: third-party clients, each with its own login
 

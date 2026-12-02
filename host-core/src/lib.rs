@@ -1234,6 +1234,7 @@ impl<'a> Serving<'a> {
             Arc::clone(&host.source),
             Arc::clone(&session),
             Arc::clone(&clipboard),
+            decision.input != Some(false),
         ));
         let clipboard_guard = AbortOnDrop(clipboard_task);
         let microphone_stop = StopFlag(Arc::new(AtomicBool::new(false)));
@@ -2283,7 +2284,11 @@ async fn share_clipboard(
     source: Arc<dyn WindowSource>,
     session: Arc<Session>,
     last: Arc<std::sync::Mutex<Option<String>>>,
+    policy_allows_input: bool,
 ) {
+    if !policy_allows_input || !source.accepts_remote_input() {
+        return;
+    }
     let mut seen = None;
     loop {
         let source_now = Arc::clone(&source);
