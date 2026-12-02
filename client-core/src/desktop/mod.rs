@@ -125,11 +125,8 @@ impl DesktopSession {
                 check_preference(preference)?;
             }
         }
-        let backend = select(preference, required, &candidates)?;
-        let index = candidates
-            .iter()
-            .position(|candidate| candidate.backend == backend)
-            .expect("selected registered adapter");
+        let index = select(preference, required, &candidates)?;
+        let backend = candidates[index].backend;
         let reason = match preference {
             Preference::Auto => {
                 "The pinned endpoint advertises Desktop and matches the requested viewer capabilities."

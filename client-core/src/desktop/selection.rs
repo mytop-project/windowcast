@@ -124,23 +124,39 @@ pub(super) fn select(
     preference: Preference,
     required: Requirements,
     installed: &[Candidate],
-) -> Result<Backend, String> {
+) -> Result<usize, String> {
+    // One candidate per protocol for this logical desktop. An override and
+    // recovery must both resolve to one unambiguous, verified endpoint.
+    for backend in Backend::ALL {
+        if installed
+            .iter()
+            .filter(|entry| entry.backend == backend)
+            .count()
+            > 1
+        {
+            return Err(format!(
+                "Multiple endpoints are registered for {backend} on this desktop."
+            ));
+        }
+    }
     match preference {
         Preference::Force(backend) => {
-            let candidate = installed
+            let (index, candidate) = installed
                 .iter()
-                .find(|entry| entry.backend == backend)
+                .enumerate()
+                .find(|(_, entry)| entry.backend == backend)
                 .ok_or_else(|| format!("{backend} has no installed live Desktop adapter."))?;
             match candidate.refusal(required) {
                 Some(reason) => Err(format!("{backend} cannot open Desktop: {reason}.")),
-                None => Ok(backend),
+                None => Ok(index),
             }
         }
         Preference::Auto => installed
             .iter()
-            .filter(|entry| entry.refusal(required).is_none())
-            .map(|entry| entry.backend)
-            .min()
+            .enumerate()
+            .filter(|(_, entry)| entry.refusal(required).is_none())
+            .min_by_key(|(_, entry)| entry.backend)
+            .map(|(index, _)| index)
             .ok_or_else(|| {
                 let reasons = installed
                     .iter()
@@ -181,13 +197,53 @@ mod tests {
         let game = ready(Backend::GameStream);
         assert_eq!(
             select(Preference::Auto, Requirements::default(), &[game, native]),
-            Ok(Backend::Native)
+            Ok(1)
+        );
+        assert_eq!(
+            select(Preference::Auto, Requirements::default(), &[native, game]),
+            Ok(0)
         );
         native.audio = false;
         assert_eq!(
             select(Preference::Auto, Requirements::default(), &[native, game]),
-            Ok(Backend::GameStream)
+            Ok(1)
         );
+    }
+
+    #[test]
+    fn duplicate_endpoints_cannot_shadow_the_verified_candidate() {
+        let verified = ready(Backend::Direct);
+        let unverified = Candidate {
+            verified: false,
+            ..verified
+        };
+        for installed in [[unverified, verified], [verified, unverified]] {
+            for preference in [Preference::Auto, Preference::Force(Backend::Direct)] {
+                assert!(select(preference, Requirements::default(), &installed)
+                    .unwrap_err()
+                    .contains("Multiple endpoints"));
+            }
+        }
+    }
+
+    #[test]
+    fn auto_skips_unverified_preferred_protocol_and_override_refuses_it() {
+        let unverified = Candidate {
+            verified: false,
+            ..ready(Backend::Direct)
+        };
+        let installed = [unverified, ready(Backend::GameStream)];
+        assert_eq!(
+            select(Preference::Auto, Requirements::default(), &installed),
+            Ok(1)
+        );
+        assert!(select(
+            Preference::Force(Backend::Direct),
+            Requirements::default(),
+            &installed
+        )
+        .unwrap_err()
+        .contains("unverified"));
     }
 
     #[test]
@@ -208,7 +264,7 @@ mod tests {
                 },
                 &installed
             ),
-            Ok(Backend::Rdp)
+            Ok(0)
         );
     }
 
