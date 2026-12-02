@@ -3,6 +3,8 @@
 //! play, and nothing else (a browser's sound comes from a child process).
 //! Windows converts it to 48 kHz stereo 16-bit for us.
 
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use windowcast_host::audio::AudioSource;
@@ -10,7 +12,7 @@ use windowcast_protocol::WindowId;
 use windows::core::{implement, Interface, HRESULT};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
@@ -51,14 +53,10 @@ struct BlobVariant {
 const VT_BLOB: u16 = 65;
 
 pub struct ProcessAudio {
-    client: IAudioClient,
-    capture: IAudioCaptureClient,
-    event: HANDLE,
+    request: Option<Sender<()>>,
+    samples: Receiver<Option<Vec<i16>>>,
+    worker: Option<JoinHandle<()>>,
 }
-
-// Created in, and used from, the multithreaded apartment; the audio
-// client and its capture service are free-threaded there.
-unsafe impl Send for ProcessAudio {}
 
 impl ProcessAudio {
     /// Starts capturing what `window`'s process tree plays.
@@ -76,8 +74,88 @@ impl ProcessAudio {
     /// Starts capturing what process `pid` and the processes it started
     /// play.
     pub fn open_process(pid: u32) -> Result<Self, String> {
+        let (started, startup) = mpsc::channel();
+        let (request, requests) = mpsc::channel();
+        let (reply, samples) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("windowcast-wasapi".into())
+            .spawn(move || {
+                let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                if let Err(error) = com.ok() {
+                    let _ = started.send(Err(format!("audio COM initialization: {error}")));
+                    return;
+                }
+                let _com = AudioApartment;
+                let mut capture = match Capture::open(pid) {
+                    Ok(capture) => capture,
+                    Err(error) => {
+                        let _ = started.send(Err(error));
+                        return;
+                    }
+                };
+                if started.send(Ok(())).is_err() {
+                    return;
+                }
+                while requests.recv().is_ok() {
+                    let chunk = capture.next_samples();
+                    let ended = chunk.is_none();
+                    if reply.send(chunk).is_err() || ended {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| format!("could not start the audio worker: {error}"))?;
+        match startup.recv() {
+            Ok(Ok(())) => Ok(Self {
+                request: Some(request),
+                samples,
+                worker: Some(worker),
+            }),
+            Ok(Err(error)) => {
+                let _ = worker.join();
+                Err(error)
+            }
+            Err(error) => {
+                let _ = worker.join();
+                Err(format!("audio worker ended during startup: {error}"))
+            }
+        }
+    }
+}
+
+impl AudioSource for ProcessAudio {
+    fn next_samples(&mut self) -> Option<Vec<i16>> {
+        self.request.as_ref()?.send(()).ok()?;
+        self.samples.recv().ok().flatten()
+    }
+}
+
+impl Drop for ProcessAudio {
+    fn drop(&mut self) {
+        drop(self.request.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+struct AudioApartment;
+
+impl Drop for AudioApartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+struct Capture {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    event: HANDLE,
+}
+
+impl Capture {
+    fn open(pid: u32) -> Result<Self, String> {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let params = AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
                 Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
@@ -149,7 +227,7 @@ impl ProcessAudio {
                 Ok(capture)
             })();
             match capture {
-                Ok(capture) => Ok(ProcessAudio {
+                Ok(capture) => Ok(Self {
                     client,
                     capture,
                     event,
@@ -162,13 +240,10 @@ impl ProcessAudio {
             }
         }
     }
-}
 
-impl AudioSource for ProcessAudio {
     fn next_samples(&mut self) -> Option<Vec<i16>> {
         let mut samples = Vec::new();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let _ = WaitForSingleObject(self.event, Duration::from_millis(100).as_millis() as u32);
             loop {
                 let pending = match self.capture.GetNextPacketSize() {
@@ -202,7 +277,7 @@ impl AudioSource for ProcessAudio {
     }
 }
 
-impl Drop for ProcessAudio {
+impl Drop for Capture {
     fn drop(&mut self) {
         unsafe {
             let _ = self.client.Stop();
