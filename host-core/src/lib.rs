@@ -2474,16 +2474,16 @@ fn feed(
             }
             let key = is_keyframe(codec, &frame.data);
             let bytes = frame.data.len() as u64;
+            let written =
+                runtime.block_on(track.write_frame(Bytes::from(frame.data), frame.duration));
+            if written.is_err() || stop.load(Ordering::SeqCst) {
+                break;
+            }
             control.update_stream(serial, |status| {
                 status.frames += 1;
                 status.bytes += bytes;
                 status.keyframes += u64::from(key);
             });
-            let written =
-                runtime.block_on(track.write_frame(Bytes::from(frame.data), frame.duration));
-            if written.is_err() {
-                break;
-            }
             if let Some(quality) = adapting.sent(bytes as usize, &track, frames.as_mut()) {
                 control.update_stream(serial, |status| status.quality = quality);
                 let report = ControlMessage::StreamQuality {
