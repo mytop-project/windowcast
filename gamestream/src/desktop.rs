@@ -99,7 +99,20 @@ impl PreparedDesktop {
             .cert
             .as_ref()
             .ok_or("The paired host supplied no certificate.")?;
-        fs::write(pin_path, cert).map_err(|error| error.to_string())?;
+        let mut pin_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(pin_path)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    "Another viewer saved a pairing for this host. Reopen Desktop to verify the saved identity.".into()
+                } else {
+                    format!("Could not save the host identity: {error}")
+                }
+            })?;
+        pin_file
+            .write_all(cert)
+            .map_err(|error| format!("Could not write the host identity: {error}"))?;
         Ok(Self {
             client,
             host,
