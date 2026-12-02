@@ -8,7 +8,7 @@
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
@@ -253,6 +253,10 @@ pub fn announce(payload: &[u8], launch: &Launch) -> Option<StreamConfig> {
     })
 }
 
+// GameStream uses one fixed set of media ports per process. Resume can
+// arrive before the predecessor has released its sockets.
+static MEDIA_PORTS: Mutex<()> = Mutex::new(());
+
 /// Streams one launch until the client goes or the launch is stopped.
 fn run(
     launch: &Launch,
@@ -260,6 +264,10 @@ fn run(
     apps: &dyn Apps,
     rtsp_peer: Option<SocketAddr>,
 ) -> Result<(), String> {
+    let _ports = MEDIA_PORTS.lock().map_err(|_| "media port lock poisoned")?;
+    if launch.stop.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let any = |port: u16| SocketAddr::from(([0, 0, 0, 0], port));
     let video = UdpSocket::bind(any(VIDEO_PORT)).map_err(|e| format!("video port: {e}"))?;
     let audio = UdpSocket::bind(any(AUDIO_PORT)).map_err(|e| format!("audio port: {e}"))?;
@@ -267,15 +275,6 @@ fn run(
         key: launch.key,
         key_id: launch.key_id,
     });
-    let sound = apps.audio(launch.app);
-    let audio_thread = {
-        let (stop, ping) = (Arc::clone(&launch.stop), launch.ping_payload.clone());
-        let duration = config.audio_ms;
-        std::thread::spawn(move || send_audio(audio, sound, duration, key, &ping, rtsp_peer, &stop))
-    };
-    let control = Control::listen(any(control::CONTROL_PORT), launch.key, launch.connect_data)
-        .map_err(|e| format!("control port: {e}"))?;
-
     // The client's video pings say where to send.
     video
         .set_read_timeout(Some(Duration::from_millis(200)))
@@ -314,6 +313,17 @@ fn run(
     );
     let mut source = apps.open(launch.app, config)?;
 
+    let control = Control::listen(any(control::CONTROL_PORT), launch.key, launch.connect_data)
+        .map_err(|e| format!("control port: {e}"))?;
+    let audio_stop = Arc::new(AtomicBool::new(false));
+    let audio_thread = {
+        let stop = Arc::clone(&audio_stop);
+        let ping = launch.ping_payload.clone();
+        let duration = config.audio_ms;
+        let sound = apps.audio(launch.app);
+        std::thread::spawn(move || send_audio(audio, sound, duration, key, &ping, rtsp_peer, &stop))
+    };
+
     // The control stream on its own thread, so input is delivered as it
     // comes rather than between frames.
     let wants_keyframe = Arc::new(AtomicBool::new(true));
@@ -349,6 +359,7 @@ fn run(
             left.store(true, Ordering::SeqCst);
         })
     };
+    let control_thread = control.thread;
     let control = control.sender;
 
     let mut packetizer = Packetizer::new(config.packet_size);
@@ -357,7 +368,7 @@ fn run(
         .then(|| VideoCipher::new(&launch.key));
     let epoch = Instant::now();
     let mut sent = 0u64;
-    loop {
+    let result = loop {
         if launch.stop.load(Ordering::SeqCst) {
             control.send(
                 control::TERMINATION,
@@ -366,18 +377,15 @@ fn run(
                 true,
             );
             std::thread::sleep(Duration::from_millis(200));
-            let _ = listener.join();
-            let _ = audio_thread.join();
-            return Ok(());
+            break Ok(());
         }
         if left.load(Ordering::SeqCst) {
             println!("gamestream: the client left after {sent} frames");
-            return Ok(());
+            break Ok(());
         }
         let keyframe = wants_keyframe.swap(false, Ordering::SeqCst);
         let Some(frame) = source.next_frame(keyframe) else {
-            left.store(true, Ordering::SeqCst);
-            return Err("the app's picture ended".into());
+            break Err("the app's picture ended".into());
         };
         let timestamp = (epoch.elapsed().as_micros() * 9 / 100) as u32;
         for packet in packetizer.packets(&frame.data, frame.idr, timestamp) {
@@ -388,7 +396,14 @@ fn run(
             let _ = video.send_to(&packet, peer);
         }
         sent += 1;
-    }
+    };
+    left.store(true, Ordering::SeqCst);
+    audio_stop.store(true, Ordering::SeqCst);
+    drop(control);
+    let _ = control_thread.join();
+    let _ = listener.join();
+    let _ = audio_thread.join();
+    result
 }
 
 /// Waits for the client's audio pings, then sends the app's sound there
