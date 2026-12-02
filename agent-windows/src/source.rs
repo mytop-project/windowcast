@@ -3,6 +3,7 @@
 //! can change while streams run: each stream reopens its encoder with the
 //! new ones at its next picture.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -492,7 +493,14 @@ impl FrameSource for SecureStream {
         self.quality = quality;
     }
 
-    fn next_frame(&mut self, mut keyframe: bool) -> Option<EncodedFrame> {
+    fn next_frame(&mut self, keyframe: bool) -> Option<EncodedFrame> {
+        self.next_frame_until(keyframe, &AtomicBool::new(false))
+    }
+
+    fn next_frame_until(&mut self, mut keyframe: bool, stop: &AtomicBool) -> Option<EncodedFrame> {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
         if !keyframe {
             if let Some(frame) = self.take_pending() {
                 return Some(frame);
@@ -505,6 +513,9 @@ impl FrameSource for SecureStream {
             };
             let interval = Pacer::interval(fps(&options, &self.quality));
             self.pacer.wait();
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
             let response = match self
                 .client
                 .request(&windowcast_secure_helper::operations::Operation::CaptureFrame)
@@ -515,6 +526,9 @@ impl FrameSource for SecureStream {
                     return None;
                 }
             };
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
             let windowcast_secure_helper::operations::Response::Frame {
                 width,
                 height,
@@ -850,7 +864,14 @@ impl FrameSource for WindowStream {
         }
     }
 
-    fn next_frame(&mut self, mut keyframe: bool) -> Option<EncodedFrame> {
+    fn next_frame(&mut self, keyframe: bool) -> Option<EncodedFrame> {
+        self.next_frame_until(keyframe, &AtomicBool::new(false))
+    }
+
+    fn next_frame_until(&mut self, mut keyframe: bool, stop: &AtomicBool) -> Option<EncodedFrame> {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
         // An encoder that caught up gave more than one frame last time.
         if !keyframe {
             if let Some(frame) = self.take_pending() {
@@ -872,7 +893,7 @@ impl FrameSource for WindowStream {
             });
         }
         loop {
-            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            if stop.load(Ordering::Relaxed) || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
                 return None;
             }
             // A cut of the screen would show the lock screen: while the PC
@@ -911,6 +932,9 @@ impl FrameSource for WindowStream {
             // Never faster than the frame rate: wait out the frame time, then
             // up to one more frame time for a new picture.
             self.pacer.wait();
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
             let state = self.state.as_mut().expect("state");
             let changed = match state.capture.poll(frame_time) {
                 Ok(changed) => changed,
@@ -920,6 +944,9 @@ impl FrameSource for WindowStream {
                 }
             };
 
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
             let Some(mut picture) = state.capture.picture() else {
                 continue;
             };

@@ -5,6 +5,7 @@
 //! session's does, and its sound is the window's own.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use std::sync::mpsc::Sender;
 
@@ -145,7 +146,11 @@ struct WindowVideo(Box<dyn windowcast_host::FrameSource>);
 
 impl VideoSource for WindowVideo {
     fn next_frame(&mut self, keyframe: bool) -> Option<VideoFrame> {
-        let frame = self.0.next_frame(keyframe)?;
+        self.next_frame_until(keyframe, &AtomicBool::new(false))
+    }
+
+    fn next_frame_until(&mut self, keyframe: bool, stop: &AtomicBool) -> Option<VideoFrame> {
+        let frame = self.0.next_frame_until(keyframe, stop)?;
         let idr = windowcast_transport::is_keyframe(VideoCodec::H264, &frame.data);
         Some(VideoFrame {
             data: frame.data,
