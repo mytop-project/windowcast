@@ -2054,14 +2054,25 @@ impl HeldInput {
                 x,
                 y,
                 phase,
-            } => match phase {
-                TouchPhase::Start | TouchPhase::Move => {
-                    self.touches.insert((*window, *id), (*x, *y));
+            } => {
+                use std::collections::hash_map::Entry;
+                let contact = (*window, *id);
+                match phase {
+                    TouchPhase::Start => match self.touches.entry(contact) {
+                        Entry::Vacant(slot) => {
+                            slot.insert((*x, *y));
+                        }
+                        Entry::Occupied(_) => return None,
+                    },
+                    TouchPhase::Move => {
+                        let position = self.touches.get_mut(&contact)?;
+                        *position = (*x, *y);
+                    }
+                    TouchPhase::End | TouchPhase::Cancel => {
+                        self.touches.remove(&contact)?;
+                    }
                 }
-                TouchPhase::End | TouchPhase::Cancel => {
-                    self.touches.remove(&(*window, *id));
-                }
-            },
+            }
             _ => {}
         }
         Some(focus)
