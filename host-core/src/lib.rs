@@ -2041,11 +2041,12 @@ impl HeldInput {
                 button,
                 pressed,
             } => {
-                if *pressed {
-                    self.buttons.insert((*window, *button));
+                let changed = if *pressed {
+                    self.buttons.insert((*window, *button))
                 } else {
-                    self.buttons.remove(&(*window, *button));
-                }
+                    self.buttons.remove(&(*window, *button))
+                };
+                return changed.then_some(focus);
             }
             InputEvent::Touch {
                 window,
@@ -2799,6 +2800,8 @@ mod deliver_input_tests {
         };
         tx.send(InputCommand::Deliver(button(true), Some(stopped)))
             .unwrap();
+        tx.send(InputCommand::Deliver(button(true), Some(stopped)))
+            .unwrap();
         tx.send(InputCommand::Deliver(key(true), Some(sibling)))
             .unwrap();
         tx.send(InputCommand::ReleaseWindow {
@@ -2806,6 +2809,8 @@ mod deliver_input_tests {
             last: false,
         })
         .unwrap();
+        tx.send(InputCommand::Deliver(button(false), Some(stopped)))
+            .unwrap();
         tx.send(InputCommand::Deliver(key(false), Some(sibling)))
             .unwrap();
         drop(tx);
