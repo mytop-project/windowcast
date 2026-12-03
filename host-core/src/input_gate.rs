@@ -46,7 +46,9 @@ pub enum Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// Deliver it, with this window as the session's input focus.
-    Deliver { focus: WindowId },
+    Deliver {
+        focus: WindowId,
+    },
     Drop(Refusal),
 }
 
