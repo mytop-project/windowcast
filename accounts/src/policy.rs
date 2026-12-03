@@ -30,6 +30,14 @@ pub struct Rule {
     /// Whether the session may use the command stream (shells, launching
     /// applications); `None` leaves it to the host's own setting.
     pub commands: Option<bool>,
+    /// Whether the session may stream a whole desktop (a monitor), which
+    /// shows everything on it, not only the windows it was given. Unlike
+    /// windows this is opt-in: `None` means no.
+    pub desktop: Option<bool>,
+    /// Whether the session may also send input to a whole desktop. A
+    /// separate grant from `desktop` and from `input`: input to windows
+    /// does not carry over. `None` means no.
+    pub desktop_input: Option<bool>,
 }
 
 impl Default for Rule {
@@ -41,6 +49,8 @@ impl Default for Rule {
             windows: Vec::new(),
             input: None,
             commands: None,
+            desktop: None,
+            desktop_input: None,
         }
     }
 }
@@ -53,6 +63,10 @@ pub struct Decision {
     pub windows: Vec<String>,
     pub input: Option<bool>,
     pub commands: Option<bool>,
+    /// See [`Rule::desktop`]; only `Some(true)` allows.
+    pub desktop: Option<bool>,
+    /// See [`Rule::desktop_input`]; only `Some(true)` allows.
+    pub desktop_input: Option<bool>,
     /// The host application's own limit for this one device, on top of
     /// the policy's: window globs it may see, empty for no limit
     /// ([`Decision::limited_to`], mytop-project/tracker#116). A window must
@@ -71,6 +85,19 @@ impl Decision {
                     .any(|pattern| glob(pattern, app_id) || glob(pattern, title))
         };
         passes(&self.windows) && passes(&self.device_windows)
+    }
+
+    /// Whether the session may stream a whole desktop. Opt-in: a rule
+    /// must say so, and no rules never does.
+    pub fn desktop_allowed(&self) -> bool {
+        self.allow && self.desktop == Some(true)
+    }
+
+    /// Whether the session may send input to a whole desktop: it must be
+    /// allowed the desktop, must not be barred from input, and must have
+    /// been granted desktop input itself.
+    pub fn desktop_input_allowed(&self) -> bool {
+        self.desktop_allowed() && self.input != Some(false) && self.desktop_input == Some(true)
     }
 
     /// This decision, with the device further limited to the windows
@@ -92,6 +119,8 @@ impl Policy {
                 windows: Vec::new(),
                 input: None,
                 commands: None,
+                desktop: None,
+                desktop_input: None,
                 device_windows: Vec::new(),
             };
         }
@@ -105,6 +134,8 @@ impl Policy {
                 windows: rule.windows.clone(),
                 input: rule.input,
                 commands: rule.commands,
+                desktop: rule.desktop,
+                desktop_input: rule.desktop_input,
                 device_windows: Vec::new(),
             },
             None => Decision {
@@ -112,6 +143,8 @@ impl Policy {
                 windows: Vec::new(),
                 input: Some(false),
                 commands: Some(false),
+                desktop: Some(false),
+                desktop_input: Some(false),
                 device_windows: Vec::new(),
             },
         }
@@ -190,6 +223,63 @@ mod tests {
         assert!(!glob("a?c", "ac"));
         assert!(!glob("code", "vscode"));
         assert!(glob("*code", "vscode"));
+    }
+
+    #[test]
+    fn a_whole_desktop_and_its_input_are_opt_in() {
+        // No rules: everyone sees every window, nobody gets a desktop.
+        let open = Policy::default().decide(None, "host");
+        assert!(open.allow);
+        assert!(!open.desktop_allowed());
+        assert!(!open.desktop_input_allowed());
+
+        let policy = |desktop, desktop_input, input| Policy {
+            rules: vec![Rule {
+                who: vec!["*".into()],
+                desktop,
+                desktop_input,
+                input,
+                ..Rule::default()
+            }],
+        };
+        // Viewing the desktop does not grant driving it.
+        let view = policy(Some(true), None, None).decide(None, "host");
+        assert!(view.desktop_allowed());
+        assert!(!view.desktop_input_allowed());
+        // Window input alone does not reach the desktop.
+        let window_input = policy(Some(true), None, Some(true)).decide(None, "host");
+        assert!(!window_input.desktop_input_allowed());
+        // The desktop input grant needs the desktop grant...
+        let orphan = policy(None, Some(true), None).decide(None, "host");
+        assert!(!orphan.desktop_input_allowed());
+        // ...and loses to a ban on input.
+        let barred = policy(Some(true), Some(true), Some(false)).decide(None, "host");
+        assert!(barred.desktop_allowed());
+        assert!(!barred.desktop_input_allowed());
+        let granted = policy(Some(true), Some(true), None).decide(None, "host");
+        assert!(granted.desktop_input_allowed());
+        // A refused connection gets nothing.
+        let refused = Policy {
+            rules: vec![Rule {
+                who: vec!["*".into()],
+                allow: false,
+                desktop: Some(true),
+                desktop_input: Some(true),
+                ..Rule::default()
+            }],
+        }
+        .decide(None, "host");
+        assert!(!refused.desktop_allowed());
+        assert!(!refused.desktop_input_allowed());
+        // No matching rule: nothing.
+        let unmatched = Policy {
+            rules: vec![Rule {
+                who: vec!["user:nobody".into()],
+                ..Rule::default()
+            }],
+        }
+        .decide(None, "host");
+        assert!(!unmatched.desktop_allowed());
     }
 
     #[test]

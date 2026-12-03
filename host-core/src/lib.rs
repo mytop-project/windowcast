@@ -15,6 +15,7 @@ pub mod command;
 pub mod compat;
 pub mod files;
 pub mod gamepad;
+pub mod input_gate;
 pub mod quality;
 pub mod remote;
 pub mod video;
