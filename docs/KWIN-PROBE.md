@@ -23,14 +23,22 @@ not a stream test**; they say what is possible, not that anything works.
 | PipeWire | 1.6.11 running; `kwin_wayland` and `xdg-desktop-portal-kde` are clients |
 | Tools missing in the container | `wayland-info`, `pw-dump`, `pw-cli`, `pw-top`, `wayland-scanner` (`wpctl`, `busctl`, `kscreen-doctor`, `python3` present) |
 
+### Host-session result (settles the caveat below)
+
+The same probe run **in the host session itself**, not a container
+(`distrobox-host-exec python3 -I docs/probes/wl_globals.py`, read-only):
+`ext_image_copy_capture_manager_v1`, `ext_output_image_capture_source_manager_v1`
+and `ext_foreign_toplevel_list_v1` are **absent there too**. Only
+`zkde_screencast_unstable_v1` v6 offers capture. So on KWin 6.8.3 the ext
+route is not merely hidden from a container client: KDE capture goes through
+the portal and PipeWire ([KDE-CAPTURE.md](KDE-CAPTURE.md)).
+
 ### What this means
 
 1. **`Capture::output` (ext-image-copy-capture) is not available to an
    ordinary client on this KWin.** The globals are not advertised to the probe
-   client. Caveat: KWin limits some interfaces to privileged or authorized
-   clients, so repeat the globals probe once from the host session itself
-   (not a container) before treating this as final. If it stays absent, the
-   KDE whole-desktop capture must use the **portal ScreenCast + PipeWire**
+   client. The host-session probe above confirms they are absent for an
+   ordinary client there too, so the KDE whole-desktop capture must use the **portal ScreenCast + PipeWire**
    route (the route krdp uses), which is new capture code. That is the design
    decision FIRST-KWIN-RUN.md step 1 said to stop and report on. The sway
    capture path stays as it is; it is simply not the KDE path.
