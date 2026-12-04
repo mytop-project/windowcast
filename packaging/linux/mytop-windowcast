@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+
+: "${WAYLAND_SOCKET:?A compositor-granted Wayland socket is required}"
+: "${MYTOP_WINDOWCAST_LISTEN:?Set a specific local IP address and port}"
+: "${MYTOP_WINDOWCAST_STATE:?Set the absolute Windowcast state directory}"
+
+exec "${MYTOP_WINDOWCAST_AGENT:-droidtop-agent}" share-granted-window \
+    --listen "$MYTOP_WINDOWCAST_LISTEN" --state "$MYTOP_WINDOWCAST_STATE"
