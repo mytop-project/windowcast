@@ -22,6 +22,8 @@ permissions:
 
 jobs:
   build:
+    # Never sign or attach from a manual run on develop; published release events and authorized tag runs on other refs are unchanged.
+    if: github.event_name == 'release' || github.ref != 'refs/heads/develop'
     runs-on: ubuntu-latest
     env:
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
@@ -104,6 +106,8 @@ jobs:
           path: out/
 
   attach:
+    # Never sign or attach from a manual run on develop; published release events and authorized tag runs on other refs are unchanged.
+    if: github.event_name == 'release' || github.ref != 'refs/heads/develop'
     needs: build
     runs-on: ubuntu-latest
     permissions:

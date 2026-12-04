@@ -135,7 +135,7 @@ jobs:
 
   attach:
     # Only for a release: published, or named by hand.
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '' && github.ref != 'refs/heads/develop')
     needs: packages
     runs-on: ubuntu-24.04
     permissions:
