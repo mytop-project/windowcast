@@ -5,8 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 # The reference application: the minimal, complete demonstration of the
-# library in both roles, host and client, chosen by its configuration,
-# with a native window for each role and one per streamed window.
+# library. One app shares this computer in the background and connects to
+# others, with one window, a tray icon, and a window per streamed window.
 [[bin]]
 name = "windowcast-app"
 path = "src/main.rs"
@@ -34,6 +34,9 @@ windowcast-client-windows = { path = "../client-windows" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 windowcast-agent-linux = { path = "../agent-linux" }
+# The tray icon: a StatusNotifierItem over D-Bus (KDE Plasma shows it as is;
+# GNOME needs its AppIndicator extension).
+ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 windowcast-agent-windows = { path = "../agent-windows" }
@@ -42,6 +45,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Ole",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_Graphics_Gdi",
 ] }
 
 [features]

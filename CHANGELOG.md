@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The Linux host runs under KDE Plasma, through KWin's own window, screencast and input protocols. `SeatSource` picks KWin or the wlroots protocols for the session it finds.
+- Whole-desktop mode: each display is listed beside the windows (`WindowKind::Display`, `WindowId::display`) and streams, takes input and ends as a window does, on sway, KDE Plasma and Windows.
+- `serve_until` runs a host until a switch turns it off, then ends the sessions it started, so an application can pause sharing and share again.
 - Linux embedders can use `LinuxSource::window_only` to disallow desktop crop capture.
 - Linux embedders can use `LinuxSource::video_only` for per-window video without audio, remote input, or remote session switching.
 - Linux embedders can open a single compositor-granted capture over a private Wayland socket without a second connection.
@@ -15,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop and Android viewers show when the host or session policy blocks remote window input. The shared client stops sending window input after that report.
 
 ### Changed
+- The reference app works like Parsec's: one app shares this computer in the background and lists your other computers to connect to, with no role to choose. It has one window with "This computer" at the top (shared or paused, the pairing PIN, approved devices) and the sharing settings in Settings. Closing the window leaves it in the tray, still sharing; it starts with the computer unless that is turned off; another launch opens the running app's window. When the Linux host agent's service already shares the computer, the app leaves sharing to it. `--role` is still accepted: `client` leaves sharing off for that run, and older configuration files set to client-only start with sharing paused.
 - The host-state message uses protocol 17. Hosts and viewers require matching protocol versions. Update embedded hosts such as Droidtop Agent together with their viewers, including Droidtop's pinned Android library.
 
 ### Fixed

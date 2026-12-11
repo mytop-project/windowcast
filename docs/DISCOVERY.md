@@ -39,7 +39,7 @@ when given. The computer's network card has to be set to wake on it, and it has 
 network; a packet cannot wake what is off at the wall. Where the client learns a host's MAC is the
 application's to decide. `windowcast_discovery::macs::local()` lists this computer's own hardware addresses
 (Linux: the Ethernet cards under `/sys/class/net` that have a device behind them; Windows: `getmac`, connected
-adapters only), and the reference app's host window shows them ("To wake this computer from another on the
+adapters only), and the reference app's sharing settings show them ("To wake this computer from another on the
 network: aa:bb:...") so the owner can enter one where the waking is done. They are deliberately not sent over
 windowcast's wire: that wire is version-locked (`PROTOCOL_VERSION`), a new message would break every older peer for the
 sake of an address only the waker needs, and droidtop already pairs with a computer through the agent, which can report

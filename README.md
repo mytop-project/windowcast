@@ -89,7 +89,7 @@ Other forms, with the same programs: `windowcast-linux-<arch>.tar.zst`, a single
 
 **Android:** `windowcast-viewer-<version>.apk` is the viewer, signed with the release key (another app, such as droidtop, can open a paired host in it: [docs/ANDROID-VIEWER.md](docs/ANDROID-VIEWER.md)); `windowcast-viewer-<version>-debug.apk` is a test build, and `windowcast-android-<version>.aar` is the library for embedding.
 
-To try the standalone reference app, run `windowcast-app --role host` on one machine and `windowcast-app --role client` on another, then enter the host's PIN in the client and pick a window.
+To try the standalone reference app, run `windowcast-app` on two machines. Like Parsec, each one shares its own computer in the background and lists the others to connect to: enter one machine's address and the PIN its window shows into the other, then pick a window or a whole display. Closing the window leaves the app in the tray, still sharing; "Pause sharing" stops it.
 
 ## How it stays safe
 

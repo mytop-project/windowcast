@@ -1,48 +1,63 @@
 //! windowcast's reference application: the minimal, complete demonstration
-//! of the library. One program is a host, a client or both, by its
-//! configuration, with a native window per role and a native window per
-//! streamed window. Product features belong in the library; this app only
-//! exercises them.
+//! of the library. Like Parsec, one app does both jobs with no mode to
+//! pick: it shares this computer in the background, and its window lists
+//! your other computers to connect to. Closing the window leaves it in the
+//! tray, still sharing; it starts with the computer unless that is turned
+//! off. Product features belong in the library; this app only exercises
+//! them.
 //!
-//! - Host window: pairing PIN, the host's windows with their detected
-//!   content and the backend the rules pick, encoder, codec, frame rate and
-//!   bitrate (live), input and clipboard switches, live streams, clients.
-//! - Client window: pairing by address and PIN, saved hosts, the host's
-//!   windows with a backend rule per app, stream window placement, input
-//!   switch, each stream's statistics, clipboard, a session log.
+//! - The window: "This computer" at the top (shared or paused, and why
+//!   not when it cannot be, the pairing PIN, the approved devices), and
+//!   your computers below: pairing by address and PIN, saved hosts, a
+//!   host's windows with a backend rule per app, stream window placement,
+//!   input switch, each stream's statistics, clipboard, a session log.
+//! - Settings: how this computer is shared (encoder, codec, frame rate and
+//!   bitrate, live; input and clipboard switches; live streams; clients;
+//!   accounts) and whether the app starts with the computer.
 //! - Stream windows show only the streamed window: decoded on the GPU and
 //!   presented natively (client-windows). F11 toggles fullscreen.
 //!
-//! Usage: `windowcast-app [--role host|client|both] [--data-dir DIR]
-//! [--listen ADDR:PORT] [--no-window] [--connect ADDR [--pin PIN]
-//! [--stream APP_OR_TITLE] [--fullscreen] [--display N] [--codec h264|h265|av1]]`
+//! Usage: `windowcast-app [--data-dir DIR] [--listen ADDR:PORT] [--no-window]
+//! [--connect ADDR [--pin PIN] [--stream APP_OR_TITLE] [--fullscreen]
+//! [--display N] [--codec h264|h265|av1]]`
 //! or `windowcast-app --open-pairing [--data-dir DIR]`
 //! or `windowcast-app secure-screen install|enable|disable|uninstall|status`
 //!
-//! `--no-window` runs a host without its window (the PIN is printed).
-//! `--open-pairing` asks the host already running on the data directory
-//! for a new PIN (pairing closes once a client pairs) and ends; the PIN
-//! shows in that host's window, or its output without one.
-//! `--stream` streams one window from the command line: only its stream
-//! window opens, and the program ends when it is closed.
+//! `--no-window` starts in the tray (how the app starts with the
+//! computer); with no tray it shares without a window and prints the PIN.
+//! A second launch on the same data folder shows the running app's window
+//! and ends. `--open-pairing` asks the running app for a new PIN (pairing
+//! closes once a client pairs) and ends; the PIN shows in its window, or
+//! its output without one. `--connect` connects out from the command line
+//! without sharing; with `--stream` it streams one window: only its stream
+//! window opens, and the program ends when it is closed. The older
+//! `--role host|client|both` is still taken: `client` leaves sharing off
+//! for that run.
 
+mod autostart;
 mod client;
 mod config;
 mod gui;
 mod host;
+mod instance;
 mod platform;
 mod secure_screen;
+mod shared;
 mod terminal;
+mod tray;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use config::{Roles, Store};
+use instance::Request;
+use shared::{Shared, Sharing};
+use tray::{Event, Events, Tray};
 
 fn usage() -> ! {
     eprintln!(
-        "usage: windowcast-app [--role host|client|both] [--data-dir DIR] [--listen ADDR:PORT] [--no-window]\n\
+        "usage: windowcast-app [--data-dir DIR] [--listen ADDR:PORT] [--no-window]\n\
          \x20                     [--connect ADDR [--pin PIN] [--stream APP_OR_TITLE] [--fullscreen] [--display N] [--codec h264|h265|av1]]\n\
          \x20      windowcast-app --open-pairing [--data-dir DIR]"
     );
@@ -117,50 +132,77 @@ fn main() {
         std::process::exit(1);
     }
     if args.open_pairing {
-        match host::request_open_pairing(&data_dir) {
+        match instance::request(&data_dir, Request::OpenPairing) {
             Ok(()) => {
                 println!(
-                    "asked the host running on {} to open pairing; its new PIN shows in its window or output",
+                    "asked the app running on {} to open pairing; its new PIN shows in its window or output",
                     data_dir.display()
                 );
                 return;
             }
             Err(e) => {
-                eprintln!("cannot ask the host: {e}");
+                eprintln!("cannot ask the app: {e}");
                 std::process::exit(1);
             }
         }
     }
+    // Connecting out from the command line runs beside the app, if it is
+    // running: it neither shares this computer nor takes requests.
+    let from_command_line = args.connect.is_some();
+    if !from_command_line {
+        let asked = if args.no_window {
+            Request::Ping
+        } else {
+            Request::Show
+        };
+        if instance::request(&data_dir, asked).is_ok() {
+            if !args.no_window {
+                println!("windowcast is already running; its window is open");
+            }
+            return;
+        }
+    }
     let store = Arc::new(Store::load(&data_dir));
     let config = store.get();
-    let roles = args.roles.unwrap_or(config.roles);
-    let listen = args.listen.clone().unwrap_or(config.host.listen);
+    let listen = args.listen.clone().unwrap_or(config.host.listen.clone());
+    let share = config.sharing && args.roles != Some(Roles::Client);
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("runtime");
-    let host = roles.host().then(|| {
-        let host = host::HostRole::start(
+    let manages_autostart = !from_command_line && args.data_dir.is_none();
+    if manages_autostart {
+        if let Err(e) = autostart::set(config.start_at_login) {
+            eprintln!("start with the computer: {e}");
+        }
+    }
+    let sharing = if from_command_line {
+        Sharing::Unavailable("connecting from the command line".into())
+    } else if shared::agent_service_running() {
+        println!("the windowcast agent service shares this computer");
+        Sharing::Service
+    } else {
+        match host::HostRole::start(
             runtime.handle().clone(),
             Arc::clone(&store),
             &data_dir,
             listen,
-        );
-        if let Err(e) = &host {
-            eprintln!("host role: {e}");
+            share,
+        ) {
+            Ok(host) => Sharing::Host(host),
+            Err(e) => {
+                eprintln!("sharing this computer: {e}");
+                Sharing::Unavailable(e)
+            }
         }
-        host
-    });
-    let client = roles.client().then(|| {
-        let client = client::ClientRole::start(Arc::clone(&store), &data_dir);
-        if let Err(e) = &client {
-            eprintln!("client role: {e}");
-        }
-        client
-    });
+    };
+    let client = client::ClientRole::start(Arc::clone(&store), &data_dir);
+    if let Err(e) = &client {
+        eprintln!("connecting out: {e}");
+    }
 
-    if let (Some(Ok(client)), Some(address)) = (&client, &args.connect) {
+    if let (Ok(client), Some(address)) = (&client, &args.connect) {
         client.set_overrides(args.overrides.clone());
         if let Err(e) = client.connect(address, args.pin.as_deref()) {
             eprintln!("{e}");
@@ -172,19 +214,84 @@ fn main() {
         }
     }
 
-    if args.no_window && client.is_none() {
-        if !matches!(host, Some(Ok(_))) {
+    let events = Arc::new(Events::new());
+    let tray = (!from_command_line)
+        .then(|| {
+            let sharing = match &sharing {
+                Sharing::Host(host) => host.sharing().ok(),
+                _ => None,
+            };
+            Tray::start(runtime.handle(), Arc::clone(&events), sharing)
+        })
+        .flatten();
+    let shared = Arc::new(Shared {
+        store,
+        sharing,
+        client: Some(client),
+        events,
+        tray: std::sync::Mutex::new(tray),
+        manages_autostart,
+    });
+    if !from_command_line {
+        let requests = Arc::clone(&shared);
+        let served = instance::serve(&data_dir, move |request| match request {
+            Request::Show => {
+                requests.events.send(Event::Open);
+                true
+            }
+            Request::Ping => true,
+            Request::OpenPairing => match requests.host() {
+                Some(host) => {
+                    host.pairing(true);
+                    true
+                }
+                None => false,
+            },
+        });
+        if let Err(e) = served {
+            eprintln!("cannot take requests from other launches: {e}");
+        }
+    }
+
+    if args.no_window && !shared.has_tray() {
+        // No window and no tray: share until the process is ended (the
+        // host prints its PIN).
+        if shared.host().is_none() {
             std::process::exit(1);
         }
-        // A host without a window: serve until the process is ended.
         loop {
             std::thread::park();
         }
     }
-    if let Err(e) = gui::run(roles, host, client) {
-        eprintln!("window: {e}");
-        std::process::exit(1);
+    let mut show = !args.no_window;
+    loop {
+        if show {
+            match gui::run(&shared) {
+                Ok(gui::Closed::Quit) => break,
+                Ok(gui::Closed::Window) => {}
+                Err(e) => {
+                    eprintln!("window: {e}");
+                    break;
+                }
+            }
+            if !shared.has_tray() {
+                break;
+            }
+            show = false;
+        }
+        match shared.events.next() {
+            Event::Open => show = true,
+            Event::Pause(pause) => {
+                if let Err(e) = shared.set_sharing(!pause) {
+                    eprintln!("{e}");
+                }
+            }
+            Event::Quit => break,
+        }
     }
+    // Take the tray icon down before going.
+    shared.close_tray();
+    std::process::exit(0);
 }
 
 /// Streams the host window whose app id is `wanted`, or whose title

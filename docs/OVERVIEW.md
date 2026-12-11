@@ -105,7 +105,7 @@ docs/BACKENDS.md).
 | `agent-macos` | Not started |
 | RDP, VNC, passthrough backends | In progress (RDP, #111) and not started; the seam is in `protocol` (`StreamBackend`, `selection`) |
 | `client-windows` | The Windows client end: hardware decoding with Media Foundation on a Direct3D 11 device (H.264; H.265 and AV1 with Microsoft's Video Extensions), presented through the GPU's video processor into a flip-model swap chain in a native window per stream; pointer and keys back to the host |
-| `app` | The reference application `windowcast-app`: host, client or both by configuration, a native window per role (egui) and one per streamed window (`client-windows`); `--connect`/`--stream` for a stream straight from the command line. Host role on Windows and Linux (Wayland); stream windows on Windows only so far |
+| `app` | The reference application `windowcast-app`: one app that shares this computer in the background and connects to others, as Parsec does, with one window (egui), a tray icon, starting with the computer, and a native window per streamed window (`client-windows`); `--connect`/`--stream` for a stream straight from the command line. Host role on Windows and Linux (Wayland); stream windows on Windows only so far |
 | `cli-tools` | `windowcast-client` (pairs or resumes, lists windows, `--watch` streams one and decodes it) and `windowcast-testhost` (a host whose one window is an OpenH264 test pattern, Windows included) |
 
 ## Design
@@ -196,10 +196,10 @@ with the key in the repository's secrets (docs/ANDROID-VIEWER.md). Debug install
 or earlier were signed with each build machine's own key and need one
 uninstall first.
 
-Trying it: run `windowcast-app --role host` on one machine and
-`windowcast-app --role client` on another (or both roles on one), enter
-the host's PIN in the client window and pick a window to stream; or
-`windowcast-app --role client --connect HOST:47100 --pin PIN --stream APP`. `windowcast-testhost` (a test
+Trying it: run `windowcast-app` on two machines (each shares itself and
+connects to the others, as Parsec does), enter one machine's address and
+the PIN its window shows into the other and pick a window to stream; or
+`windowcast-app --connect HOST:47100 --pin PIN --stream APP`. `windowcast-testhost` (a test
 pattern, any OS) with `windowcast-client HOST:47100 --pin PIN --watch 1`
 or the Android viewer works too.
 

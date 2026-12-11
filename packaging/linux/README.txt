@@ -31,9 +31,12 @@ Remove it
 
 Without installing: run the programs in bin/ straight from this folder.
 
-Trying it: windowcast-app --role host on one machine and windowcast-app
---role client on another, then enter the host's PIN in the client. The host
-listens on TCP and UDP port 47100.
+Trying it: run windowcast-app on two machines. Each shares itself in the
+background and connects to the other: enter one machine's address and the
+PIN its window shows into the other's window. Sharing listens on TCP and UDP
+port 47100. The app starts with the computer, in the tray (KDE Plasma shows
+it; GNOME needs its AppIndicator extension); turn that off in its Settings.
+When the host agent's systemd unit runs, the app leaves sharing to it.
 
 Needs a 64-bit Linux with glibc @GLIBC@ or newer. The host agent needs a Wayland
 session (sway, or a compositor with the same capture protocols); the window

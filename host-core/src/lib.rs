@@ -942,6 +942,19 @@ pub async fn serve_with(
     control: Arc<HostControl>,
     source: Arc<dyn WindowSource>,
 ) -> std::io::Result<()> {
+    let (_keep, stop) = tokio::sync::watch::channel(false);
+    serve_until(listener, control, source, stop).await
+}
+
+/// [`serve_with`] until `stop` turns true: then it stops taking
+/// connections and ends every session it started, so an application can
+/// pause sharing and start it again later on a new listener.
+pub async fn serve_until(
+    listener: TcpListener,
+    control: Arc<HostControl>,
+    source: Arc<dyn WindowSource>,
+    stop: tokio::sync::watch::Receiver<bool>,
+) -> std::io::Result<()> {
     let announcer = listener.local_addr().ok().map(|local| {
         AbortOnDrop(tokio::spawn(announce_loop(
             Arc::clone(&control),
@@ -951,7 +964,11 @@ pub async fn serve_with(
     let host = Arc::new(Host { control, source });
     let _announcer = announcer;
     loop {
-        let (stream, address) = match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            () = stopped(stop.clone()) => return Ok(()),
+        };
+        let (stream, address) = match accepted {
             Ok(accepted) => accepted,
             Err(e) => {
                 eprintln!("accept failed: {e}");
@@ -959,8 +976,16 @@ pub async fn serve_with(
             }
         };
         let host = Arc::clone(&host);
+        let stop = stop.clone();
         tokio::spawn(async move {
-            match host.serve(stream, address.to_string()).await {
+            let served = tokio::select! {
+                served = host.serve(stream, address.to_string()) => served,
+                () = stopped(stop) => {
+                    println!("{address}: session ended, sharing stopped");
+                    return;
+                }
+            };
+            match served {
                 Ok(()) | Err(TransportError::Closed) => println!("{address}: session ended"),
                 Err(TransportError::AuthenticationFailed) => {
                     eprintln!("{address}: authentication failed");
@@ -969,6 +994,18 @@ pub async fn serve_with(
                 Err(e) => eprintln!("{address}: {e}"),
             }
         });
+    }
+}
+
+/// Returns once `stop` is true; never, if its sender is gone while false.
+async fn stopped(mut stop: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *stop.borrow_and_update() {
+            return;
+        }
+        if stop.changed().await.is_err() {
+            return std::future::pending().await;
+        }
     }
 }
 

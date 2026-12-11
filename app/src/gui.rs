@@ -1,7 +1,7 @@
-//! The role windows, drawn with egui (eframe over OpenGL): a host window
-//! and a client window, each its own native window. A program running
-//! both roles shows both windows; streamed windows open in windows of
-//! their own (client-windows), never inside these.
+//! The app's window, drawn with egui (eframe over OpenGL): "This
+//! computer" at the top, the computers to connect to below, and the
+//! sharing settings in a window of their own. Streamed windows open in
+//! windows of their own (client-windows), never inside these.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,32 +10,41 @@ use eframe::egui::{self, RichText};
 use windowcast_protocol::{BackendKind, ContentHint, VideoCodec};
 
 use crate::client::{ClientRole, ClientSnapshot};
-use crate::config::{HostSettings, Roles};
+use crate::config::HostSettings;
 use crate::host::{HostRole, HostSnapshot};
+use crate::shared::{Shared, Sharing};
 use crate::terminal::SshRequest;
+use crate::tray::Event;
 
 /// What the client says while its host is locked (docs/BACKENDS.md, "A
 /// locked host").
 const LOCKED_HOST: &str = "This PC is locked; its windows keep streaming. Input reaches them as \
      window messages, which some programs, most games among them, ignore.";
 
-type Role<T> = Option<Result<Arc<T>, String>>;
+/// How the window ended.
+pub enum Closed {
+    /// The person closed it: the app goes on in the tray, if there is one.
+    Window,
+    /// Quit from the tray.
+    Quit,
+}
 
-pub fn run(roles: Roles, host: Role<HostRole>, client: Role<ClientRole>) -> Result<(), String> {
-    let title = match roles {
-        Roles::Client => "windowcast client",
-        _ => "windowcast host",
-    };
+/// Shows the window until it is closed.
+pub fn run(shared: &Arc<Shared>) -> Result<Closed, String> {
+    let title = "windowcast";
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size([980.0, 720.0]),
+            .with_inner_size([980.0, 760.0]),
+        // The app goes on after the window closes, and opens it again.
+        run_and_return: true,
         ..Default::default()
     };
+    let quit = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let app = App {
-        roles,
-        host,
-        client,
+        shared: Arc::clone(shared),
+        quit: Arc::clone(&quit),
+        show_settings: false,
         address: "127.0.0.1:47100".into(),
         pin: String::new(),
         username: String::new(),
@@ -47,16 +56,32 @@ pub fn run(roles: Roles, host: Role<HostRole>, client: Role<ClientRole>) -> Resu
         windows_password: String::new(),
         compat_window: 0,
         moonlight_pin: String::new(),
-        show_client: true,
         error: None,
     };
-    eframe::run_native(title, options, Box::new(|_| Ok(Box::new(app)))).map_err(|e| e.to_string())
+    let events = Arc::clone(&shared.events);
+    let result = eframe::run_native(
+        title,
+        options,
+        Box::new(move |creation| {
+            events.set_window(Some(creation.egui_ctx.clone()));
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| e.to_string());
+    shared.events.set_window(None);
+    result?;
+    Ok(if quit.load(std::sync::atomic::Ordering::SeqCst) {
+        Closed::Quit
+    } else {
+        Closed::Window
+    })
 }
 
 struct App {
-    roles: Roles,
-    host: Role<HostRole>,
-    client: Role<ClientRole>,
+    shared: Arc<Shared>,
+    quit: Arc<std::sync::atomic::AtomicBool>,
+    /// The sharing settings' window is open.
+    show_settings: bool,
     address: String,
     pin: String,
     /// Signing in with an account on the client.
@@ -73,44 +98,45 @@ struct App {
     /// The window chosen for compatibility mode, and a Moonlight PIN.
     compat_window: u64,
     moonlight_pin: String,
-    /// The client window, when both roles run (closing it hides it).
-    show_client: bool,
     error: Option<String>,
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(100));
-        self.terminal_windows(ctx);
-        match self.roles {
-            Roles::Client => {
-                egui::CentralPanel::default().show(ctx, |ui| self.client_ui(ui));
-            }
-            Roles::Host => {
-                egui::CentralPanel::default().show(ctx, |ui| self.host_ui(ui));
-            }
-            Roles::Both => {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    if !self.show_client && ui.button("Open the client window").clicked() {
-                        self.show_client = true;
+        while let Some(event) = self.shared.events.try_next() {
+            match event {
+                Event::Open => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                Event::Pause(pause) => {
+                    if let Err(e) = self.shared.set_sharing(!pause) {
+                        self.error = Some(e);
                     }
-                    self.host_ui(ui);
-                });
-                if self.show_client {
-                    ctx.show_viewport_immediate(
-                        egui::ViewportId::from_hash_of("windowcast client"),
-                        egui::ViewportBuilder::default()
-                            .with_title("windowcast client")
-                            .with_inner_size([980.0, 720.0]),
-                        |ctx, _| {
-                            egui::CentralPanel::default().show(ctx, |ui| self.client_ui(ui));
-                            if ctx.input(|i| i.viewport().close_requested()) {
-                                self.show_client = false;
-                            }
-                        },
-                    );
+                }
+                Event::Quit => {
+                    self.quit.store(true, std::sync::atomic::Ordering::SeqCst);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+        }
+        self.terminal_windows(ctx);
+        egui::TopBottomPanel::top("this computer").show(ctx, |ui| self.this_computer_ui(ui));
+        egui::CentralPanel::default().show(ctx, |ui| self.client_ui(ui));
+        if self.show_settings {
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("windowcast settings"),
+                egui::ViewportBuilder::default()
+                    .with_title("windowcast settings")
+                    .with_inner_size([980.0, 720.0]),
+                |ctx, _| {
+                    egui::CentralPanel::default().show(ctx, |ui| self.settings_ui(ui));
+                    if ctx.input(|i| i.viewport().close_requested()) {
+                        self.show_settings = false;
+                    }
+                },
+            );
         }
     }
 }
@@ -181,7 +207,7 @@ const BACKENDS: [(BackendKind, &str, bool); 6] = [
 impl App {
     /// One window per open terminal.
     fn terminal_windows(&mut self, ctx: &egui::Context) {
-        let Some(Ok(client)) = &self.client else {
+        let Some(Ok(client)) = &self.shared.client else {
             return;
         };
         for entry in client.terminals().open() {
@@ -438,39 +464,146 @@ impl App {
         }
     }
 
-    fn host_ui(&mut self, ui: &mut egui::Ui) {
-        let host = match &self.host {
-            Some(Ok(host)) => Arc::clone(host),
-            Some(Err(e)) => {
-                ui.heading("Host");
-                ui.colored_label(ui.visuals().error_fg_color, e);
-                return;
+    /// The strip at the top: whether this computer is shared, the PIN a
+    /// new device pairs with, and the devices already approved.
+    fn this_computer_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.heading(format!("This computer: {}", crate::host::computer_name()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Settings").clicked() {
+                    self.show_settings = !self.show_settings;
+                }
+            });
+        });
+        let shared = Arc::clone(&self.shared);
+        match &shared.sharing {
+            Sharing::Host(host) => {
+                let state = host.sharing();
+                ui.horizontal(|ui| {
+                    match &state {
+                        Ok(true) => {
+                            ui.label("Shared: your paired devices can connect.");
+                        }
+                        Ok(false) => {
+                            ui.label("Sharing is paused: nothing can connect to this computer.");
+                        }
+                        Err(why) => {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                format!("Not shared: {why}."),
+                            );
+                        }
+                    }
+                    let mut paused = !matches!(state, Ok(true));
+                    if ui.checkbox(&mut paused, "Pause sharing").changed() {
+                        if let Err(e) = shared.set_sharing(!paused) {
+                            self.error = Some(e);
+                        }
+                    }
+                });
+                if state == Ok(true) {
+                    let snapshot = host.snapshot();
+                    ui.horizontal(|ui| {
+                        match &snapshot.pin {
+                            Some(pin) => {
+                                ui.label("Pair a new device with");
+                                ui.label(RichText::new(pin).size(22.0).monospace().strong());
+                                if ui.button("New PIN").clicked() {
+                                    host.pairing(true);
+                                }
+                                if ui.button("Close pairing").clicked() {
+                                    host.pairing(false);
+                                }
+                            }
+                            None => {
+                                ui.label(RichText::new("Pairing is closed.").weak());
+                                if ui.button("Pair a new device").clicked() {
+                                    host.pairing(true);
+                                }
+                            }
+                        }
+                        ui.separator();
+                        ui.label(format!(
+                            "{} approved device{}, {} connected",
+                            snapshot.trusted.len(),
+                            if snapshot.trusted.len() == 1 { "" } else { "s" },
+                            snapshot.clients.len()
+                        ));
+                    });
+                }
             }
-            None => return,
-        };
+            Sharing::Service => {
+                ui.label(
+                    "Shared by the windowcast agent service on this computer: \
+                     its PIN and settings are in the service's output.",
+                );
+            }
+            Sharing::Unavailable(why) => {
+                ui.colored_label(ui.visuals().error_fg_color, format!("Not shared: {why}."));
+                ui.label(
+                    RichText::new("You can still connect to your other computers below.").weak(),
+                );
+            }
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        ui.add_space(4.0);
+    }
+
+    /// The settings window: how the app starts, and how this computer is
+    /// shared.
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("This app");
+        let mut start = self.shared.store.get().start_at_login;
+        let checkbox = ui.add_enabled(
+            self.shared.manages_autostart,
+            egui::Checkbox::new(&mut start, "Start with this computer, in the tray"),
+        );
+        if checkbox.changed() {
+            if let Err(e) = self.shared.set_start_at_login(start) {
+                self.error = Some(e);
+            }
+        }
+        if !self.shared.manages_autostart {
+            ui.label(
+                RichText::new("Not while the app runs on a data folder of its own (--data-dir).")
+                    .weak(),
+            );
+        }
+        if !self.shared.has_tray() {
+            ui.label(
+                RichText::new(
+                    "This desktop has no tray, so closing the window quits the app \
+                     and stops sharing.",
+                )
+                .weak(),
+            );
+        }
+        ui.separator();
+        ui.heading("Sharing this computer");
+        let shared = Arc::clone(&self.shared);
+        match &shared.sharing {
+            Sharing::Host(host) => self.host_ui(ui, host),
+            Sharing::Service => {
+                ui.label(
+                    "The windowcast agent service shares this computer, with its own settings.",
+                );
+            }
+            Sharing::Unavailable(why) => {
+                ui.colored_label(ui.visuals().error_fg_color, format!("Not shared: {why}."));
+            }
+        }
+    }
+
+    /// How this computer is shared, in the settings window.
+    fn host_ui(&mut self, ui: &mut egui::Ui, host: &Arc<HostRole>) {
+        let host = Arc::clone(host);
         let snapshot: HostSnapshot = host.snapshot();
         let mut settings = host.settings();
         let before = settings.clone();
         egui::ScrollArea::vertical().id_salt("host").show(ui, |ui| {
-            ui.heading("Pairing");
-            match &snapshot.pin {
-                Some(pin) => {
-                    ui.label(RichText::new(pin).size(30.0).monospace().strong());
-                    ui.label("Enter this PIN on the client to pair.");
-                }
-                None => {
-                    ui.label(RichText::new("Pairing closed").size(20.0).weak());
-                }
-            }
-            ui.horizontal(|ui| {
-                let open = if snapshot.pin.is_some() { "New PIN" } else { "Open pairing" };
-                if ui.button(open).clicked() {
-                    host.pairing(true);
-                }
-                if ui.button("Close pairing").clicked() {
-                    host.pairing(false);
-                }
-            });
             ui.label(
                 RichText::new(format!(
                     "{} host on {} - identity {}",
@@ -735,10 +868,10 @@ impl App {
     }
 
     fn client_ui(&mut self, ui: &mut egui::Ui) {
-        let client = match &self.client {
+        let client = match &self.shared.client {
             Some(Ok(client)) => Arc::clone(client),
             Some(Err(e)) => {
-                ui.heading("Client");
+                ui.heading("Your computers");
                 ui.colored_label(ui.visuals().error_fg_color, e);
                 return;
             }
@@ -749,7 +882,7 @@ impl App {
         egui::ScrollArea::vertical()
             .id_salt("client")
             .show(ui, |ui| {
-                ui.heading("Connection");
+                ui.heading("Your computers");
                 ui.label(
                     RichText::new(format!("This client: identity {}", short(&snapshot.identity)))
                         .weak(),

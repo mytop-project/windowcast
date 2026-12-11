@@ -1,5 +1,6 @@
-//! The app's configuration: which roles it runs and each role's settings,
-//! kept as JSON in the data folder and saved whenever the UI changes them.
+//! The app's configuration: whether this computer shares itself, how the
+//! app starts, and the settings for sharing and for connecting out, kept
+//! as JSON in the data folder and saved whenever the UI changes them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -8,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use windowcast_protocol::selection::BackendRule;
 use windowcast_protocol::StreamLimits;
 
+/// The roles older versions chose between. Read from old configuration
+/// files and the old `--role` option only, to carry the choice over:
+/// "client" meant this computer did not share itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Roles {
@@ -25,20 +29,19 @@ impl Roles {
             _ => None,
         }
     }
-
-    pub fn host(self) -> bool {
-        matches!(self, Self::Host | Self::Both)
-    }
-
-    pub fn client(self) -> bool {
-        matches!(self, Self::Client | Self::Both)
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub roles: Roles,
+    /// This computer is shared: paired devices can connect to it. Paused
+    /// when off, with the app still able to connect out.
+    pub sharing: bool,
+    /// The app starts with the computer, out of sight in the tray.
+    pub start_at_login: bool,
+    /// An older configuration's roles, read once and not written back.
+    #[serde(rename = "roles", skip_serializing)]
+    pub legacy_roles: Option<Roles>,
     pub host: HostSettings,
     pub client: ClientSettings,
 }
@@ -46,7 +49,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            roles: Roles::Both,
+            sharing: true,
+            start_at_login: true,
+            legacy_roles: None,
             host: HostSettings::default(),
             client: ClientSettings::default(),
         }
@@ -242,10 +247,19 @@ impl Store {
                 }
             })
             .unwrap_or_default();
-        Store {
+        let store = Store {
             path,
             config: Mutex::new(config),
+        };
+        // An older file chose roles: client-only becomes sharing paused,
+        // host or both sharing on. Saved once, without the old field.
+        if let Some(roles) = store.get().legacy_roles {
+            store.update(|config| {
+                config.sharing = roles != Roles::Client;
+                config.legacy_roles = None;
+            });
         }
+        store
     }
 
     pub fn get(&self) -> Config {
