@@ -56,24 +56,33 @@ fn close_to(a: u8, b: u8) -> bool {
     (i32::from(a) - i32::from(b)).abs() <= 4
 }
 
+/// What KWin says when it composites without OpenGL (as on a machine with
+/// no GPU): it cannot screencast then.
+const NO_OPENGL: &str = "Unsupported compositing type";
+
 /// Streams `window` over `backend` and checks the centre of the decoded
-/// picture is the window's colour.
-fn check_stream(session: &ClientSession, window: WindowId, backend: BackendKind) {
+/// picture is the window's colour. False when KWin cannot screencast
+/// here ([`NO_OPENGL`]).
+fn check_stream(session: &ClientSession, window: WindowId, backend: BackendKind) -> bool {
     session.set_rules(vec![windowcast_protocol::selection::BackendRule {
         when: Default::default(),
         backend,
     }]);
     session.start_window(window, &[VideoCodec::H264]).unwrap();
-    wait_for("the stream to start", || {
+    let started = wait_for("the stream to start", || {
         match session.next_event(Duration::from_millis(100)) {
             Some(Event::StreamStarted { backend: got, .. }) => {
                 assert_eq!(got, backend);
-                Some(())
+                Some(true)
             }
+            Some(Event::StreamRefused { reason, .. }) if reason.contains(NO_OPENGL) => Some(false),
             Some(Event::StreamRefused { reason, .. }) => panic!("refused: {reason}"),
             _ => None,
         }
     });
+    if !started {
+        return false;
+    }
     let mut check = H264Check::new().unwrap();
     for _ in 0..3 {
         match session.next_frame(window, WAIT) {
@@ -100,6 +109,7 @@ fn check_stream(session: &ClientSession, window: WindowId, backend: BackendKind)
         )
         .then_some(())
     });
+    true
 }
 
 /// Whole-desktop mode: the display is listed and its stream decodes at
@@ -246,8 +256,16 @@ fn a_window_streams_and_takes_input_under_kwin() {
         .then_some(())
     });
 
-    check_stream(&session, id, BackendKind::Native);
-    check_stream(&session, id, BackendKind::Desktop);
+    if !check_stream(&session, id, BackendKind::Native) {
+        // Listing, and KWin letting the agent in, are checked; the
+        // pictures and input need a KWin that composites with OpenGL.
+        println!(
+            "KWin here composites without OpenGL, so it cannot screencast: \
+             the window list was checked, streaming and input were not"
+        );
+        return;
+    }
+    assert!(check_stream(&session, id, BackendKind::Desktop));
     check_display(&session);
 
     // Input needs a streamed window: stream it again, then click a

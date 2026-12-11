@@ -895,6 +895,9 @@ impl Drop for Listed<'_> {
 struct Host {
     control: Arc<HostControl>,
     source: Arc<dyn WindowSource>,
+    /// Turns true when the application stops sharing ([`serve_until`]):
+    /// every session closes.
+    stop: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 /// Runs a host on `config.listen` until the listener fails.
@@ -930,7 +933,11 @@ pub async fn serve_over<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let host = Arc::new(Host { control, source });
+    let host = Arc::new(Host {
+        control,
+        source,
+        stop: None,
+    });
     let session = Session::over_conduit(conduit).await?;
     host.serve_session(stream, address, session, false).await
 }
@@ -961,7 +968,11 @@ pub async fn serve_until(
             local.port(),
         )))
     });
-    let host = Arc::new(Host { control, source });
+    let host = Arc::new(Host {
+        control,
+        source,
+        stop: Some(stop.clone()),
+    });
     let _announcer = announcer;
     loop {
         let accepted = tokio::select! {
@@ -976,16 +987,8 @@ pub async fn serve_until(
             }
         };
         let host = Arc::clone(&host);
-        let stop = stop.clone();
         tokio::spawn(async move {
-            let served = tokio::select! {
-                served = host.serve(stream, address.to_string()) => served,
-                () = stopped(stop) => {
-                    println!("{address}: session ended, sharing stopped");
-                    return;
-                }
-            };
-            match served {
+            match host.serve(stream, address.to_string()).await {
                 Ok(()) | Err(TransportError::Closed) => println!("{address}: session ended"),
                 Err(TransportError::AuthenticationFailed) => {
                     eprintln!("{address}: authentication failed");
@@ -1649,7 +1652,17 @@ impl Host {
     {
         let mut serving = Serving::open(self, stream, address, session, pairing).await?;
         loop {
-            let message = serving.session.recv_control().await?;
+            let message = match &self.stop {
+                Some(stop) => tokio::select! {
+                    message = serving.session.recv_control() => message?,
+                    () = stopped(stop.clone()) => {
+                        println!("sharing stopped: closing the session");
+                        let _ = serving.session.close().await;
+                        return Ok(());
+                    }
+                },
+                None => serving.session.recv_control().await?,
+            };
             serving.handle(message).await?;
         }
     }
@@ -2905,6 +2918,7 @@ mod limit_on_start_tests {
         let host = Host {
             control: Arc::clone(&control),
             source: Arc::new(Notepad),
+            stop: None,
         };
         assert!(
             host.window_allowed(&control.decision(&viewer), WindowId(5))

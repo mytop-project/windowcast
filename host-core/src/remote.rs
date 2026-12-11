@@ -61,6 +61,7 @@ pub async fn serve_remote(
     let host = Arc::new(Host {
         control: Arc::clone(&control),
         source,
+        stop: None,
     });
     let stun_names = access.config.stun_names();
     let config = access.config.clone();
