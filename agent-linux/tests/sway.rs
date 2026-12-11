@@ -210,6 +210,23 @@ fn check_microphone(session: &ClientSession) {
     session.stop_microphone().unwrap();
 }
 
+/// The whole-desktop entry the host lists for its display.
+fn toplevels_and_displays(session: &ClientSession) -> WindowId {
+    session.request_windows().unwrap();
+    wait_for("the display in the list", || {
+        match session.next_event(Duration::from_millis(100)) {
+            Some(Event::Windows { windows, .. }) => windows
+                .into_iter()
+                .find(|w| w.kind == windowcast_protocol::WindowKind::Display)
+                .map(|w| {
+                    assert_eq!(w.id, WindowId::display(0));
+                    w.id
+                }),
+            _ => None,
+        }
+    })
+}
+
 #[test]
 fn a_window_streams_and_takes_input_under_sway() {
     if std::env::var_os("WINDOWCAST_TEST_SWAY").is_none() {
@@ -350,6 +367,9 @@ fn a_window_streams_and_takes_input_under_sway() {
 
     check_stream(&session, id, BackendKind::Native);
     check_stream(&session, id, BackendKind::Desktop);
+    // Whole-desktop mode: the one display, which the tiled window fills.
+    let display = toplevels_and_displays(&session);
+    check_stream(&session, display, BackendKind::Native);
     if pulse {
         check_sound(&session, id);
         check_microphone(&session);

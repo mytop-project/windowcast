@@ -161,6 +161,53 @@ impl LinuxSource {
     fn options(&self) -> Options {
         self.options.read().expect("options").clone()
     }
+
+    /// `window`'s own capture, or a whole display's (in full mode, with
+    /// sway naming the displays).
+    fn capture(&self, window: WindowId) -> Result<Capture, String> {
+        let Some(index) = window.display_index() else {
+            return Capture::window(window);
+        };
+        if self.mode != SourceMode::Full {
+            return Err("this host does not stream whole displays".into());
+        }
+        let (name, _) = Sway::connect()
+            .ok_or("whole displays need sway (no $SWAYSOCK)")?
+            .displays()
+            .map_err(|e| format!("sway: {e}"))?
+            .into_iter()
+            .nth(usize::from(index))
+            .ok_or("no such display")?;
+        Capture::output(&name)
+    }
+}
+
+/// sway's displays as whole-desktop entries.
+fn sway_displays() -> Vec<WindowInfo> {
+    let Some(displays) = Sway::connect().and_then(|mut sway| sway.displays().ok()) else {
+        return Vec::new();
+    };
+    let several = displays.len() > 1;
+    displays
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, rect))| WindowInfo {
+            id: WindowId::display(index as u8),
+            title: if several {
+                format!("Display {}: {name}", index + 1)
+            } else {
+                "Whole desktop".into()
+            },
+            app_id: "display".into(),
+            width: rect.width.max(0) as u32,
+            height: rect.height.max(0) as u32,
+            focused: false,
+            content: windowcast_protocol::ContentHint::General,
+            owner: None,
+            kind: windowcast_protocol::WindowKind::Display,
+            position: Some((rect.x, rect.y)),
+        })
+        .collect()
 }
 
 impl WindowSource for LinuxSource {
@@ -169,10 +216,14 @@ impl WindowSource for LinuxSource {
     }
 
     fn list_windows(&self) -> Vec<WindowInfo> {
-        toplevels::list_windows().unwrap_or_else(|e| {
+        let mut windows = toplevels::list_windows().unwrap_or_else(|e| {
             eprintln!("failed to list windows: {e}");
             Vec::new()
-        })
+        });
+        if self.mode == SourceMode::Full {
+            windows.extend(sway_displays());
+        }
+        windows
     }
 
     fn encoders(&self) -> Vec<VideoCodec> {
@@ -190,7 +241,7 @@ impl WindowSource for LinuxSource {
     }
 
     fn open(&self, window: WindowId, _codec: VideoCodec) -> Result<Box<dyn FrameSource>, String> {
-        let capture = Capture::window(window)?;
+        let capture = self.capture(window)?;
         Ok(Box::new(WindowStream::new(capture, &self.options())))
     }
 
@@ -202,7 +253,10 @@ impl WindowSource for LinuxSource {
         if self.mode != SourceMode::Full {
             return Err("desktop crop capture is disabled for this source".into());
         }
-        let capture = Capture::desktop(window)?;
+        let capture = match window.display_index() {
+            Some(_) => self.capture(window)?,
+            None => Capture::desktop(window)?,
+        };
         Ok(Box::new(WindowStream::new(capture, &self.options())))
     }
 
@@ -210,7 +264,8 @@ impl WindowSource for LinuxSource {
         &self,
         window: WindowId,
     ) -> Option<Result<Box<dyn windowcast_host::audio::AudioSource>, String>> {
-        if self.mode == SourceMode::VideoOnly {
+        // A whole display's sound is the desktop's: not captured yet.
+        if self.mode == SourceMode::VideoOnly || window.display_index().is_some() {
             return None;
         }
         Some(crate::audio::WindowAudio::open(window).map(|audio| Box::new(audio) as _))
@@ -221,7 +276,7 @@ impl WindowSource for LinuxSource {
         window: WindowId,
     ) -> Option<Result<Box<dyn windowcast_host::PictureSource>, String>> {
         let fps = self.options().fps.max(1);
-        Some(Capture::window(window).map(|capture| {
+        Some(self.capture(window).map(|capture| {
             Box::new(WindowPictures {
                 capture,
                 frame_time: Pacer::interval(fps),

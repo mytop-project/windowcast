@@ -28,6 +28,9 @@ use pw::spa;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::xdg::xdg_output::zv1::client::{
+    zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1,
+};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
 use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_window::{
     self, OrgKdePlasmaWindow,
@@ -73,13 +76,23 @@ struct Window {
     ready: bool,
 }
 
-type Output = (wl_output::WlOutput, (i32, i32), (i32, i32));
+/// A display, as KWin describes it.
+#[derive(Clone, Default)]
+struct Display {
+    name: String,
+    description: String,
+    /// Its place and size on the desktop, in the logical pixels fake input
+    /// and window geometry use.
+    logical: (i32, i32, i32, i32),
+}
+
+type OutputInfo = Arc<Mutex<Display>>;
 
 #[derive(Default)]
 struct Shared {
     windows: HashMap<u32, (OrgKdePlasmaWindow, Window)>,
-    /// Each output with its position and size on the desktop.
-    outputs: Vec<Output>,
+    /// The displays, in the order KWin announced them.
+    outputs: Vec<(wl_output::WlOutput, OutputInfo)>,
 }
 
 struct State {
@@ -127,19 +140,20 @@ impl Kwin {
             );
         }
         let shared = Arc::new(Mutex::new(Shared::default()));
+        let xdg_outputs: Option<ZxdgOutputManagerV1> = globals.bind(&qh, 2..=3, ()).ok();
         for global in globals.contents().clone_list() {
             if global.interface == wl_output::WlOutput::interface().name {
+                let info = OutputInfo::default();
                 let output: wl_output::WlOutput = globals.registry().bind(
                     global.name,
                     global.version.min(4),
                     &qh,
-                    Arc::new(Mutex::new((0, 0, 0, 0))),
+                    Arc::clone(&info),
                 );
-                shared
-                    .lock()
-                    .expect("kwin")
-                    .outputs
-                    .push((output, (0, 0), (0, 0)));
+                if let Some(manager) = &xdg_outputs {
+                    manager.get_xdg_output(&output, &qh, Arc::clone(&info));
+                }
+                shared.lock().expect("kwin").outputs.push((output, info));
             }
         }
         let mut state = State {
@@ -190,15 +204,14 @@ impl Kwin {
             .cloned()
     }
 
-    /// The outputs' positions and sizes on the desktop, in logical pixels.
-    #[allow(dead_code)] // for whole-desktop mode
-    pub fn outputs(&self) -> Vec<((i32, i32), (i32, i32))> {
+    /// The displays, in KWin's order.
+    fn displays(&self) -> Vec<Display> {
         self.shared
             .lock()
             .expect("kwin")
             .outputs
             .iter()
-            .map(|(_, at, size)| (*at, *size))
+            .map(|(_, info)| info.lock().expect("output").clone())
             .collect()
     }
 
@@ -254,16 +267,15 @@ impl Kwin {
         })
     }
 
-    /// The whole of output `index`.
-    #[allow(dead_code)] // for whole-desktop mode
-    pub fn stream_output(&self, index: usize) -> Result<KwinStream, String> {
+    /// The whole of display `index`.
+    fn stream_output(&self, index: usize) -> Result<KwinStream, String> {
         let output = self
             .shared
             .lock()
             .expect("kwin")
             .outputs
             .get(index)
-            .map(|(output, _, _)| output.clone())
+            .map(|(output, _)| output.clone())
             .ok_or("no such display")?;
         self.stream(|qh, slot| {
             self.screencast
@@ -289,44 +301,76 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     }
 }
 
-impl Dispatch<wl_output::WlOutput, Arc<Mutex<(i32, i32, i32, i32)>>> for State {
+impl Dispatch<wl_output::WlOutput, OutputInfo> for State {
     fn event(
-        state: &mut Self,
-        output: &wl_output::WlOutput,
+        _: &mut Self,
+        _: &wl_output::WlOutput,
         event: wl_output::Event,
-        geometry: &Arc<Mutex<(i32, i32, i32, i32)>>,
+        info: &OutputInfo,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let mut g = geometry.lock().expect("output");
+        let mut info = info.lock().expect("output");
         match event {
-            wl_output::Event::Geometry { x, y, .. } => {
-                g.0 = x;
-                g.1 = y;
+            wl_output::Event::Name { name } => info.name = name,
+            wl_output::Event::Description { description } => info.description = description,
+            // Without xdg-output (which KWin has), the mode's size at the
+            // output's position: right for unscaled displays.
+            wl_output::Event::Geometry { x, y, .. } if info.logical.2 == 0 => {
+                info.logical.0 = x;
+                info.logical.1 = y;
             }
             wl_output::Event::Mode {
                 flags,
                 width,
                 height,
                 ..
-            } => {
-                if flags
+            } if info.logical.2 == 0
+                && flags
                     .into_result()
-                    .is_ok_and(|f| f.contains(wl_output::Mode::Current))
-                {
-                    g.2 = width;
-                    g.3 = height;
-                }
-            }
-            wl_output::Event::Done => {
-                let mut shared = state.shared.lock().expect("kwin");
-                if let Some(entry) = shared.outputs.iter_mut().find(|(o, _, _)| o == output) {
-                    entry.1 = (g.0, g.1);
-                    entry.2 = (g.2, g.3);
-                }
+                    .is_ok_and(|f| f.contains(wl_output::Mode::Current)) =>
+            {
+                info.logical.2 = width;
+                info.logical.3 = height;
             }
             _ => {}
         }
+    }
+}
+
+impl Dispatch<zxdg_output_v1::ZxdgOutputV1, OutputInfo> for State {
+    fn event(
+        _: &mut Self,
+        _: &zxdg_output_v1::ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        info: &OutputInfo,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut info = info.lock().expect("output");
+        match event {
+            zxdg_output_v1::Event::LogicalPosition { x, y } => {
+                info.logical.0 = x;
+                info.logical.1 = y;
+            }
+            zxdg_output_v1::Event::LogicalSize { width, height } => {
+                info.logical.2 = width;
+                info.logical.3 = height;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZxdgOutputManagerV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &ZxdgOutputManagerV1,
+        _: <ZxdgOutputManagerV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
     }
 }
 
@@ -823,10 +867,15 @@ impl KdeSource {
         self.options.read().expect("options").clone()
     }
 
-    /// A picture position of `window` on the desktop.
+    /// A picture position of `window` (or a whole display) on the desktop.
     fn place(&self, window: WindowId, x: f32, y: f32) -> Option<(f64, f64)> {
-        let (_, w) = self.kwin.window(window)?;
-        let (wx, wy, ww, wh) = w.geometry;
+        let (wx, wy, ww, wh) = match window.display_index() {
+            Some(index) => {
+                let (x, y, w, h) = self.kwin.displays().get(usize::from(index))?.logical;
+                (x, y, w.max(0) as u32, h.max(0) as u32)
+            }
+            None => self.kwin.window(window)?.1.geometry,
+        };
         Some((
             f64::from(wx) + f64::from(x.clamp(0.0, 1.0)) * f64::from(ww),
             f64::from(wy) + f64::from(y.clamp(0.0, 1.0)) * f64::from(wh),
@@ -834,6 +883,10 @@ impl KdeSource {
     }
 
     fn focus(&self, window: WindowId) -> bool {
+        // On a whole display, keys go wherever KWin's focus is.
+        if window.display_index().is_some() {
+            return true;
+        }
         match self.kwin.window(window) {
             Some((proxy, w)) => {
                 if w.state & ACTIVE == 0 {
@@ -848,6 +901,23 @@ impl KdeSource {
 
 impl WindowSource for KdeSource {
     fn list_windows(&self) -> Vec<WindowInfo> {
+        let displays = self.kwin.displays();
+        let several = displays.len() > 1;
+        let displays = displays
+            .into_iter()
+            .enumerate()
+            .map(|(index, d)| WindowInfo {
+                id: WindowId::display(index as u8),
+                title: display_title(&d, index, several),
+                app_id: "display".into(),
+                width: d.logical.2.max(0) as u32,
+                height: d.logical.3.max(0) as u32,
+                focused: false,
+                content: windowcast_protocol::ContentHint::General,
+                owner: None,
+                kind: WindowKind::Display,
+                position: Some((d.logical.0, d.logical.1)),
+            });
         self.kwin
             .windows()
             .into_iter()
@@ -863,6 +933,7 @@ impl WindowSource for KdeSource {
                 kind: WindowKind::Normal,
                 position: Some((w.geometry.0, w.geometry.1)),
             })
+            .chain(displays)
             .collect()
     }
 
@@ -875,8 +946,13 @@ impl WindowSource for KdeSource {
     }
 
     fn open(&self, window: WindowId, _codec: VideoCodec) -> Result<Box<dyn FrameSource>, String> {
-        let (_, w) = self.kwin.window(window).ok_or("no such window")?;
-        let stream = self.kwin.stream_window(&w.uuid)?;
+        let stream = match window.display_index() {
+            Some(index) => self.kwin.stream_output(usize::from(index))?,
+            None => {
+                let (_, w) = self.kwin.window(window).ok_or("no such window")?;
+                self.kwin.stream_window(&w.uuid)?
+            }
+        };
         Ok(Box::new(WindowStream::new(
             KwinGrabber::new(stream),
             &self.options(),
@@ -886,8 +962,11 @@ impl WindowSource for KdeSource {
     fn open_desktop(
         &self,
         window: WindowId,
-        _codec: VideoCodec,
+        codec: VideoCodec,
     ) -> Result<Box<dyn FrameSource>, String> {
+        if window.display_index().is_some() {
+            return self.open(window, codec);
+        }
         let (_, w) = self.kwin.window(window).ok_or("no such window")?;
         let stream = self.kwin.stream_region(w.geometry)?;
         Ok(Box::new(WindowStream::new(
@@ -900,6 +979,7 @@ impl WindowSource for KdeSource {
         &self,
         window: WindowId,
     ) -> Option<Result<Box<dyn windowcast_host::audio::AudioSource>, String>> {
+        // A whole display's sound is the desktop's: not captured yet.
         let (_, w) = self.kwin.window(window)?;
         if w.pid == 0 {
             return None;
@@ -998,5 +1078,22 @@ impl WindowSource for KdeSource {
             InputEvent::Gamepad { .. } | InputEvent::GamepadGone { .. } => {}
         }
         let _ = self.kwin.conn.flush();
+    }
+}
+
+/// "Whole desktop", or with several displays, which one.
+fn display_title(display: &Display, index: usize, several: bool) -> String {
+    if !several {
+        return "Whole desktop".into();
+    }
+    let name = if display.description.is_empty() {
+        display.name.as_str()
+    } else {
+        display.description.as_str()
+    };
+    if name.is_empty() {
+        format!("Display {}", index + 1)
+    } else {
+        format!("Display {}: {name}", index + 1)
     }
 }

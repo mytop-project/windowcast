@@ -121,6 +121,17 @@ impl Sway {
             .collect())
     }
 
+    /// The displays in use, in sway's order: whole-desktop mode's
+    /// [`WindowId::display`](windowcast_protocol::WindowId::display)
+    /// indexes them.
+    pub fn displays(&mut self) -> std::io::Result<Vec<(String, Rect)>> {
+        Ok(self
+            .outputs()?
+            .into_iter()
+            .filter(|(_, rect)| rect.width > 0 && rect.height > 0)
+            .collect())
+    }
+
     /// Focuses a window (switching to its workspace).
     pub fn focus(&mut self, con_id: i64) -> std::io::Result<()> {
         let reply = self.request(RUN_COMMAND, &format!("[con_id={con_id}] focus"))?;

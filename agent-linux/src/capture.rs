@@ -244,7 +244,8 @@ pub struct Capture {
 /// on which it was opened. A later object or display is never substituted.
 struct Target {
     generation: Option<u64>,
-    object: u32,
+    /// The toplevel captured; `None` for a whole output.
+    object: Option<u32>,
     identifier: String,
 }
 
@@ -261,7 +262,14 @@ impl Capture {
     pub fn window(window: WindowId) -> Result<Self> {
         let generation = display::generation();
         let conn = display::connect().map_err(wayland)?;
-        Self::open(conn, Some(generation), Some(window), false)
+        Self::open(conn, Some(generation), Some(window), false, None)
+    }
+
+    /// Captures the whole of the output called `name`: whole-desktop mode.
+    pub fn output(name: &str) -> Result<Self> {
+        let generation = display::generation();
+        let conn = display::connect().map_err(wayland)?;
+        Self::open(conn, Some(generation), None, false, Some(name))
     }
 
     /// Captures the output `window` is on and cuts the window out (needs
@@ -269,7 +277,7 @@ impl Capture {
     pub fn desktop(window: WindowId) -> Result<Self> {
         let generation = display::generation();
         let conn = display::connect().map_err(wayland)?;
-        Self::open(conn, Some(generation), Some(window), true)
+        Self::open(conn, Some(generation), Some(window), true, None)
     }
 
     /// Consumes a private Wayland socket on which the compositor grants
@@ -277,7 +285,7 @@ impl Capture {
     /// and capture. A closed grant is never reopened on another display.
     pub fn granted_window(socket: UnixStream) -> Result<(WindowInfo, Self)> {
         let conn = Connection::from_socket(socket).map_err(wayland)?;
-        let mut capture = Self::open(conn, None, None, false)?;
+        let mut capture = Self::open(conn, None, None, false, None)?;
         if !capture.grant_alive() {
             return Err("the compositor revoked the capture grant during startup".into());
         }
@@ -285,7 +293,7 @@ impl Capture {
             .state
             .toplevels
             .by_object
-            .get(&capture.target.object)
+            .get(&capture.target.object.ok_or("no granted window")?)
             .ok_or("the granted window closed during capture setup")?;
         let buffer = capture.back.as_ref().ok_or("no capture buffer")?;
         let window = WindowInfo {
@@ -312,6 +320,7 @@ impl Capture {
         generation: Option<u64>,
         window: Option<WindowId>,
         desktop: bool,
+        output: Option<&str>,
     ) -> Result<Self> {
         let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(wayland)?;
         let qh = queue.handle();
@@ -325,7 +334,7 @@ impl Capture {
             .bind(&qh, 1..=1, ())
             .map_err(|_| "the compositor has no wl_shm".to_owned())?;
         let mut state = State::default();
-        if desktop {
+        if desktop || output.is_some() {
             for global in globals.contents().clone_list() {
                 if global.interface == "wl_output" && global.version >= 4 {
                     let output: wl_output::WlOutput =
@@ -337,6 +346,48 @@ impl Capture {
         // The toplevels (and their identifiers), and the outputs' names.
         for _ in 0..2 {
             queue.roundtrip(&mut state).map_err(wayland)?;
+        }
+        if let Some(name) = output {
+            let output = state
+                .outputs
+                .iter()
+                .find(|(_, named)| named.as_deref() == Some(name))
+                .map(|(output, _)| output.clone())
+                .ok_or_else(|| format!("no display called {name}"))?;
+            let sources: ExtOutputImageCaptureSourceManagerV1 =
+                globals.bind(&qh, 1..=1, ()).map_err(|_| {
+                    "the compositor has no ext_output_image_capture_source_manager_v1".to_owned()
+                })?;
+            let source = sources.create_source(&output, &qh, ());
+            let session = manager.create_session(
+                &source,
+                ext_image_copy_capture_manager_v1::Options::empty(),
+                &qh,
+                (),
+            );
+            let mut capture = Capture {
+                conn,
+                queue,
+                state,
+                shm,
+                _list: list,
+                session,
+                _source: source,
+                target: Target {
+                    generation,
+                    object: None,
+                    identifier: name.to_owned(),
+                },
+                back: None,
+                front: None,
+                front_crop: None,
+                pending_crop: None,
+                constraints_deadline: None,
+                frame: None,
+                cut: Cut::Whole,
+            };
+            capture.wait_for_constraints()?;
+            return Ok(capture);
         }
         let mut matches = state.toplevels.by_object.iter().filter(|(_, target)| {
             !target.closed
@@ -403,7 +454,7 @@ impl Capture {
             _source: source,
             target: Target {
                 generation,
-                object,
+                object: Some(object),
                 identifier,
             },
             back: None,
@@ -444,11 +495,18 @@ impl Capture {
         {
             return Err("the compositor session changed".into());
         }
-        let current = self.state.toplevels.by_object.get(&self.target.object);
-        if self.state.stopped
-            || !current.is_some_and(|t| !t.closed && t.identifier == self.target.identifier)
-        {
-            return Err("the window went away".into());
+        if self.state.stopped {
+            return Err(match self.target.object {
+                Some(_) => "the window went away",
+                None => "the display went away",
+            }
+            .into());
+        }
+        if let Some(object) = self.target.object {
+            let current = self.state.toplevels.by_object.get(&object);
+            if !current.is_some_and(|t| !t.closed && t.identifier == self.target.identifier) {
+                return Err("the window went away".into());
+            }
         }
         Ok(())
     }

@@ -102,6 +102,54 @@ fn check_stream(session: &ClientSession, window: WindowId, backend: BackendKind)
     });
 }
 
+/// Whole-desktop mode: the display is listed and its stream decodes at
+/// the display's size.
+fn check_display(session: &ClientSession) {
+    session.request_windows().unwrap();
+    let display = wait_for("the display in the list", || {
+        match session.next_event(Duration::from_millis(100)) {
+            Some(Event::Windows { windows, .. }) => windows
+                .into_iter()
+                .find(|w| w.kind == windowcast_protocol::WindowKind::Display),
+            _ => None,
+        }
+    });
+    println!(
+        "display {:?}: {}x{}",
+        display.title, display.width, display.height
+    );
+    assert_eq!(display.id, WindowId::display(0));
+    session.set_rules(Vec::new());
+    session
+        .start_window(display.id, &[VideoCodec::H264])
+        .unwrap();
+    wait_for("the display's stream to start", || {
+        match session.next_event(Duration::from_millis(100)) {
+            Some(Event::StreamStarted { .. }) => Some(()),
+            Some(Event::StreamRefused { reason, .. }) => panic!("refused: {reason}"),
+            _ => None,
+        }
+    });
+    let mut check = H264Check::new().unwrap();
+    for _ in 0..3 {
+        match session.next_frame(display.id, WAIT) {
+            FramePoll::Frame(frame) => check.decode(&frame.data).unwrap(),
+            _ => panic!("no frame from the display"),
+        }
+    }
+    let (width, height) = check.dimensions.unwrap();
+    println!("display picture {width}x{height}");
+    assert!(width >= 640 && height >= 360, "{width}x{height}");
+    session.stop_window(display.id).unwrap();
+    wait_for("the stream to stop", || {
+        matches!(
+            session.next_event(Duration::from_millis(100)),
+            Some(Event::StreamStopped { .. })
+        )
+        .then_some(())
+    });
+}
+
 #[test]
 fn a_window_streams_and_takes_input_under_kwin() {
     if std::env::var_os("WINDOWCAST_TEST_KWIN").is_none() {
@@ -200,6 +248,7 @@ fn a_window_streams_and_takes_input_under_kwin() {
 
     check_stream(&session, id, BackendKind::Native);
     check_stream(&session, id, BackendKind::Desktop);
+    check_display(&session);
 
     // Input needs a streamed window: stream it again, then click a
     // quarter of the way across, half way down, and press A.

@@ -1403,6 +1403,7 @@ fn kind_name(kind: windowcast_protocol::WindowKind) -> &'static str {
         windowcast_protocol::WindowKind::Dialog => "dialog",
         windowcast_protocol::WindowKind::Popup => "popup",
         windowcast_protocol::WindowKind::Menu => "menu",
+        windowcast_protocol::WindowKind::Display => "whole display",
     }
 }
 

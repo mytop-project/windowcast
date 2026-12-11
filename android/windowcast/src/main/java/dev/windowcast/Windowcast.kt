@@ -34,7 +34,7 @@ data class WindowInfo(
     val content: String,
     /** The window that owns this one (a dialog's, popup's or menu's program window), or null. */
     val owner: Long? = null,
-    /** "normal", "dialog", "popup" or "menu". */
+    /** "normal", "dialog", "popup", "menu", or "display" for a whole display. */
     val kind: String = "normal",
     /** Its top-left on the host's desktop, when the host knows it. */
     val position: Pair<Int, Int>? = null,

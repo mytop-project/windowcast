@@ -23,6 +23,25 @@ pub struct WindowId(pub u64);
 /// are numeric, so `u64::MAX` is the stable representation of `secure-desktop`.
 pub const SECURE_DESKTOP_WINDOW_ID: WindowId = WindowId(u64::MAX);
 
+/// The first of the ids hosts give their whole displays (whole-desktop
+/// mode). Each display is listed beside the windows as an entry of kind
+/// [`WindowKind::Display`] and streams, takes input and ends like a
+/// window; input positions are 0 to 1 across the display.
+pub const FIRST_DISPLAY_WINDOW_ID: u64 = u64::MAX - 0xFF;
+
+impl WindowId {
+    /// The entry for a host's display `index` (0 for the first).
+    pub fn display(index: u8) -> Self {
+        WindowId(FIRST_DISPLAY_WINDOW_ID + u64::from(index.min(0xFE)))
+    }
+
+    /// Which display this entry is, when it is one.
+    pub fn display_index(self) -> Option<u8> {
+        (self.0 >= FIRST_DISPLAY_WINDOW_ID && self != SECURE_DESKTOP_WINDOW_ID)
+            .then(|| (self.0 - FIRST_DISPLAY_WINDOW_ID) as u8)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowInfo {
     pub id: WindowId,
@@ -62,6 +81,9 @@ pub enum WindowKind {
     Popup,
     /// A menu.
     Menu,
+    /// One of the host's whole displays, everything on it as one picture
+    /// (whole-desktop mode). Its id is [`WindowId::display`].
+    Display,
 }
 
 /// One pointer shape: RGBA, rows from the top, and the point that is the

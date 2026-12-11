@@ -181,20 +181,37 @@ impl Injector {
             .find(|w| toplevels::window_id(&w.identifier) == window)
     }
 
+    /// Where `window`, or a whole display, is on the layout.
+    fn rect(&mut self, window: WindowId) -> Option<sway::Rect> {
+        match window.display_index() {
+            Some(index) => self
+                .sway
+                .displays()
+                .ok()?
+                .into_iter()
+                .nth(usize::from(index))
+                .map(|(_, rect)| rect),
+            None => self.window(window).map(|placed| placed.rect),
+        }
+    }
+
     fn focus(&mut self, window: WindowId) -> bool {
+        // On a whole display, keys go wherever sway's focus is.
+        if window.display_index().is_some() {
+            return true;
+        }
         self.window(window)
             .is_some_and(|placed| placed.focused || self.sway.focus(placed.con_id).is_ok())
     }
 
     /// Moves the pointer to (x, y), 0 to 1 across the window's picture.
     fn move_to(&mut self, window: WindowId, x: f32, y: f32) {
-        let Some(placed) = self.window(window) else {
+        let Some(r) = self.rect(window) else {
             return;
         };
         let Ok(layout) = self.sway.layout() else {
             return;
         };
-        let r = placed.rect;
         let lx = f64::from(r.x) + f64::from(x.clamp(0.0, 1.0)) * f64::from(r.width - 1);
         let ly = f64::from(r.y) + f64::from(y.clamp(0.0, 1.0)) * f64::from(r.height - 1);
         let time = self.time();
