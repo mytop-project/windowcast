@@ -623,7 +623,7 @@ fn run_pipewire(
                 let to = &mut picture.data[row * width * 4..(row + 1) * width * 4];
                 to.copy_from_slice(from);
                 if swap {
-                    for pixel in to.chunks_exact_mut(4) {
+                    for pixel in to.as_chunks_mut::<4>().0 {
                         pixel.swap(0, 2);
                     }
                 }
