@@ -281,7 +281,11 @@ impl Capture {
         if !capture.grant_alive() {
             return Err("the compositor revoked the capture grant during startup".into());
         }
-        let target = capture.state.toplevels.by_object.get(&capture.target.object)
+        let target = capture
+            .state
+            .toplevels
+            .by_object
+            .get(&capture.target.object)
             .ok_or("the granted window closed during capture setup")?;
         let buffer = capture.back.as_ref().ok_or("no capture buffer")?;
         let window = WindowInfo {
@@ -433,7 +437,11 @@ impl Capture {
     }
 
     fn require_target(&self) -> Result<()> {
-        if self.target.generation.is_some_and(|generation| generation != display::generation()) {
+        if self
+            .target
+            .generation
+            .is_some_and(|generation| generation != display::generation())
+        {
             return Err("the compositor session changed".into());
         }
         let current = self.state.toplevels.by_object.get(&self.target.object);
@@ -550,7 +558,8 @@ impl Capture {
                 }
                 if self.back.is_none() {
                     if let Some(front) = self.front.as_ref() {
-                        self.back = Some(self.new_buffer(front.width, front.height, front.format)?);
+                        self.back =
+                            Some(self.new_buffer(front.width, front.height, front.format)?);
                     }
                 }
                 if let Some(buffer) = self.back.as_ref() {
@@ -688,14 +697,8 @@ fn cut_rect(
     let y = f64::from(window.rect.y) - f64::from(screen.y);
     let left = clamp(x * scale_x, width);
     let top = clamp(y * scale_y, height);
-    let right = clamp(
-        (x + f64::from(window.rect.width)) * scale_x,
-        width,
-    );
-    let bottom = clamp(
-        (y + f64::from(window.rect.height)) * scale_y,
-        height,
-    );
+    let right = clamp((x + f64::from(window.rect.width)) * scale_x, width);
+    let bottom = clamp((y + f64::from(window.rect.height)) * scale_y, height);
     (right >= left + 2 && bottom >= top + 2).then(|| (left, top, right - left, bottom - top))
 }
 

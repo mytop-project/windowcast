@@ -62,12 +62,17 @@ fn build_networks() {
     ));
     // 20 ms each way, where netem is loaded (CI loads it); without it the
     // link is still the tailnet's shape, only faster.
-    let delayed = [(HOST_NS, "tn-h"), (CLIENT_NS, "tn-c")].iter().all(|(ns, dev)| {
-        Command::new("ip")
-            .args(["netns", "exec", ns, "tc", "qdisc", "add", "dev", dev, "root", "netem", "delay", "20ms"])
-            .status()
-            .is_ok_and(|s| s.success())
-    });
+    let delayed = [(HOST_NS, "tn-h"), (CLIENT_NS, "tn-c")]
+        .iter()
+        .all(|(ns, dev)| {
+            Command::new("ip")
+                .args([
+                    "netns", "exec", ns, "tc", "qdisc", "add", "dev", dev, "root", "netem",
+                    "delay", "20ms",
+                ])
+                .status()
+                .is_ok_and(|s| s.success())
+        });
     if !delayed {
         println!("netem is not available: the tailnet link runs without its delay");
     }
@@ -88,10 +93,8 @@ fn enter(ns: &str) {
 }
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "windowcast-tailnet-{name}-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("windowcast-tailnet-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -149,7 +152,9 @@ fn a_client_streams_from_its_host_over_a_tailnet_address() {
             });
         });
     }
-    ready_rx.recv_timeout(WAIT).expect("the host never listened");
+    ready_rx
+        .recv_timeout(WAIT)
+        .expect("the host never listened");
 
     let result = std::thread::spawn(move || {
         enter(CLIENT_NS);

@@ -2142,7 +2142,9 @@ async fn pump_events(
             },
             ControlMessage::WindowFocused(window) => Event::WindowFocused { window: window.0 },
             ControlMessage::HostState(state) => {
-                shared.remote_input_blocked.store(state.remote_input_blocked, Ordering::Relaxed);
+                shared
+                    .remote_input_blocked
+                    .store(state.remote_input_blocked, Ordering::Relaxed);
                 host_state_event(state)
             }
             ControlMessage::PrivateSessionRefused {
