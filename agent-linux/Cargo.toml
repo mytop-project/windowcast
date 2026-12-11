@@ -20,6 +20,9 @@ windowcast-protocol = { path = "../protocol" }
 windowcast-host = { path = "../host-core" }
 windowcast-rdp = { path = "../rdp" }
 wayland-client = "0.31"
+# Mytop's private window-control protocol (protocols/), generated here.
+wayland-backend = "0.3"
+wayland-scanner = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `GrantedWindowSource` takes remote input for its window while the Mytop compositor grants control through `mytop-window-control-v1` (agent-linux/protocols), a grant separate from capture that the person at the computer gives and takes back. The viewer's input-blocked report follows the grant as it changes. Pointer, wheel, keys, typed text (US layout) and touch as a left button reach that window only.
+- `WindowSource::allows_compatibility` says whether a window may enter compatibility mode; by default, whenever remote input is allowed. Compositor grants never allow it.
+
 ## [0.40.0] - 2026-12-11
 
 ### Added

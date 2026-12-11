@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="mytop_window_control_v1">
+  <copyright>
+    SPDX-License-Identifier: MIT
+  </copyright>
+  <interface name="mytop_window_control_manager_v1" version="1">
+    <description summary="remote control of one shared window">
+      This global is available only on the private connection of a window
+      share, and only while the session is unlocked. The person at the
+      computer grants capture of one window first; control is a second,
+      separate grant for that same window, given and taken back at the
+      computer. A client asks for one control object and learns from its
+      events whether control is granted right now.
+    </description>
+    <enum name="error">
+      <entry name="already_requested" value="0" summary="this connection already has a control object"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="get_control">
+      <description summary="the control object for the shared window">
+        A connection gets one control object. Asking for a second is a
+        protocol error.
+      </description>
+      <arg name="id" type="new_id" interface="mytop_window_control_v1"/>
+    </request>
+  </interface>
+
+  <interface name="mytop_window_control_v1" version="1">
+    <description summary="input for the shared window">
+      Input sent here goes to the shared window only, never to the desktop,
+      another window or the compositor's own shortcuts. The compositor drops
+      it while control is not granted, while the session is locked, while
+      the window is hidden on another workspace or minimized, and while a
+      system surface holds exclusive keyboard focus.
+
+      Pointer positions are in pixels of the captured frames, from the top
+      left. Keys are Linux evdev key codes and buttons are Linux evdev button
+      codes. When control ends the compositor releases every key and button
+      that this object pressed.
+    </description>
+    <enum name="state">
+      <entry name="released" value="0"/>
+      <entry name="pressed" value="1"/>
+    </enum>
+    <enum name="axis">
+      <entry name="vertical" value="0"/>
+      <entry name="horizontal" value="1"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="pointer_motion">
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="pointer_button">
+      <description summary="press or release a button">
+        A press brings the shared window to the front and focuses it, as a
+        click at the computer would.
+      </description>
+      <arg name="button" type="uint"/>
+      <arg name="state" type="uint" enum="state"/>
+    </request>
+
+    <request name="pointer_axis">
+      <description summary="scroll by wheel notches">
+        Positive values scroll down or to the right, as wl_pointer does.
+      </description>
+      <arg name="axis" type="uint" enum="axis"/>
+      <arg name="notches" type="fixed"/>
+    </request>
+
+    <request name="key">
+      <description summary="press or release a key">
+        Focuses the shared window first if it does not have keyboard focus.
+      </description>
+      <arg name="key" type="uint"/>
+      <arg name="state" type="uint" enum="state"/>
+    </request>
+
+    <event name="granted">
+      <description summary="control is allowed from now on">
+        Sent when the person at the computer grants control, and right away
+        when the object is made while control is granted.
+      </description>
+    </event>
+
+    <event name="revoked">
+      <description summary="control is no longer allowed">
+        Sent when control is taken back. Input sent after this is dropped
+        until the next granted event. Control can be granted again for the
+        same share.
+      </description>
+    </event>
+  </interface>
+</protocol>

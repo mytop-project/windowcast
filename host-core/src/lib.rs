@@ -194,6 +194,12 @@ pub trait WindowSource: Send + Sync + 'static {
         true
     }
 
+    /// Whether a window may be put in compatibility mode, which hands its
+    /// input to other programs. Never while remote input is refused.
+    fn allows_compatibility(&self) -> bool {
+        self.accepts_remote_input()
+    }
+
     /// Virtual gamepads for one session, made on its input thread when its
     /// first gamepad event arrives. `None` when this host has none.
     fn gamepads(&self) -> Option<Result<Box<dyn gamepad::GamepadSink>, String>> {
@@ -1515,8 +1521,8 @@ impl<'a> Serving<'a> {
             }
         } else if !self.streams.contains_key(&window) {
             refused("only a window this session streams can be put in compatibility mode")
-        } else if !self.host.source.accepts_remote_input() {
-            refused("this window source does not allow remote input")
+        } else if !self.host.source.allows_compatibility() {
+            refused("this window source does not allow compatibility mode")
         } else if self.decision.input == Some(false) {
             refused(
                 "compatibility mode hands the window's input to other programs, and \

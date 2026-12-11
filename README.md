@@ -48,7 +48,7 @@ start games on it for remote play.
 | Desktop host | Droidtop integration |
 |---|---|
 | Windows | The agent starts the game and streams its window with Windows Graphics Capture and application audio with WASAPI. Host gamepad input uses ViGEmBus. |
-| Linux | In a native Mytop compositor session, the agent can share one compositor-granted window as video. This requires the agent's `granted-windowcast` feature. |
+| Linux | In a native Mytop compositor session, the agent can share one compositor-granted window as video. The viewer can also drive that window while the person at the computer grants control (Super+Shift+C in the Mytop compositor), and the viewer is told when control is granted or taken back. This requires the agent's `granted-windowcast` feature. |
 | macOS | Pairing, library discovery, and save sync are available in the agent. Window streaming still needs a macOS capture backend and agent integration. |
 
 See the [Droidtop Agent setup guide](https://github.com/mytop-project/droidtop-agent#windowcast-support-by-platform)

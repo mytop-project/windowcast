@@ -108,6 +108,9 @@ impl WindowSource for SeatSource {
     fn accepts_remote_input(&self) -> bool {
         each!(self, s => s.accepts_remote_input())
     }
+    fn allows_compatibility(&self) -> bool {
+        each!(self, s => s.allows_compatibility())
+    }
     fn gamepads(&self) -> Option<Result<Box<dyn gamepad::GamepadSink>, String>> {
         each!(self, s => s.gamepads())
     }

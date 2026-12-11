@@ -32,6 +32,9 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 use windowcast_host::video::Bgra;
 use windowcast_protocol::{selection, WindowId, WindowInfo};
 
+use crate::control::protocol::mytop_window_control_manager_v1::MytopWindowControlManagerV1;
+use crate::control::protocol::mytop_window_control_v1::{self, MytopWindowControlV1};
+use crate::control::{Granted, RemoteControl};
 use crate::display;
 use crate::sway::{self, Sway};
 use crate::toplevels::{self, Toplevels};
@@ -65,6 +68,36 @@ impl AsMut<Toplevels> for State {
 }
 
 delegate_dispatch!(State: [ExtForeignToplevelListV1: ()] => Toplevels);
+
+impl Dispatch<MytopWindowControlManagerV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &MytopWindowControlManagerV1,
+        _: <MytopWindowControlManagerV1 as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+/// The compositor says whether control of the granted window is allowed.
+impl Dispatch<MytopWindowControlV1, Granted> for State {
+    fn event(
+        _: &mut Self,
+        _: &MytopWindowControlV1,
+        event: mytop_window_control_v1::Event,
+        granted: &Granted,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let allowed = match event {
+            mytop_window_control_v1::Event::Granted => true,
+            mytop_window_control_v1::Event::Revoked => false,
+        };
+        granted.store(allowed, std::sync::atomic::Ordering::Release);
+    }
+}
 delegate_dispatch!(State: [ExtForeignToplevelHandleV1: ()] => Toplevels);
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -238,6 +271,9 @@ pub struct Capture {
     constraints_deadline: Option<Instant>,
     frame: Option<ExtImageCopyCaptureFrameV1>,
     cut: Cut,
+    /// On a compositor grant that offers it, the control object for the
+    /// window, until [`Capture::granted_window`] hands it out.
+    control: Option<(MytopWindowControlManagerV1, MytopWindowControlV1, Granted)>,
 }
 
 /// Identity on this listing connection, pinned to the compositor generation
@@ -283,7 +319,13 @@ impl Capture {
     /// Consumes a private Wayland socket on which the compositor grants
     /// capture of exactly one window. Uses that socket for both discovery
     /// and capture. A closed grant is never reopened on another display.
-    pub fn granted_window(socket: UnixStream) -> Result<(WindowInfo, Self)> {
+    ///
+    /// Also returns the window's remote control when the compositor offers
+    /// `mytop_window_control_manager_v1` (the Mytop compositor); control is
+    /// a separate grant that comes and goes, so check
+    /// [`RemoteControl::granted`] before each use.
+    #[allow(clippy::type_complexity)]
+    pub fn granted_window(socket: UnixStream) -> Result<(WindowInfo, Self, Option<RemoteControl>)> {
         let conn = Connection::from_socket(socket).map_err(wayland)?;
         let mut capture = Self::open(conn, None, None, false, None)?;
         if !capture.grant_alive() {
@@ -308,7 +350,16 @@ impl Capture {
             kind: windowcast_protocol::WindowKind::Normal,
             position: None,
         };
-        Ok((window, capture))
+        let control = capture.control.take().map(|(manager, control, granted)| {
+            RemoteControl::new(
+                capture.conn.clone(),
+                manager,
+                control,
+                granted,
+                (window.width, window.height),
+            )
+        });
+        Ok((window, capture, control))
     }
 
     pub(crate) fn grant_alive(&mut self) -> bool {
@@ -385,6 +436,7 @@ impl Capture {
                 constraints_deadline: None,
                 frame: None,
                 cut: Cut::Whole,
+                control: None,
             };
             capture.wait_for_constraints()?;
             return Ok(capture);
@@ -444,6 +496,20 @@ impl Capture {
             &qh,
             (),
         );
+        // A connection with no display generation is a compositor grant
+        // (granted_window); only there can control be offered.
+        let control = if generation.is_none() {
+            globals
+                .bind::<MytopWindowControlManagerV1, _, _>(&qh, 1..=1, ())
+                .ok()
+                .map(|manager| {
+                    let granted = Granted::default();
+                    let control = manager.get_control(&qh, granted.clone());
+                    (manager, control, granted)
+                })
+        } else {
+            None
+        };
         let mut capture = Capture {
             conn,
             queue,
@@ -464,6 +530,7 @@ impl Capture {
             constraints_deadline: None,
             frame: None,
             cut,
+            control,
         };
         capture.wait_for_constraints()?;
         Ok(capture)

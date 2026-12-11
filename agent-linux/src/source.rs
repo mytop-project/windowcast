@@ -15,6 +15,7 @@ use windowcast_protocol::{
 };
 
 use crate::capture::Capture;
+use crate::control::RemoteControl;
 use crate::display;
 use crate::input::Injector;
 use crate::private::{self, Headless};
@@ -56,23 +57,55 @@ pub struct GrantedWindowSource {
     capture: Mutex<Option<Capture>>,
     alive: Arc<AtomicBool>,
     options: Options,
+    /// Remote control, where the compositor offers it: a second grant the
+    /// person at the computer gives and takes back, for this window only.
+    control: Option<RemoteControl>,
 }
 
 impl GrantedWindowSource {
     pub fn from_socket(socket: UnixStream, options: Options) -> Result<Self, String> {
-        let (window, capture) = Capture::granted_window(socket)?;
+        let (window, capture, control) = Capture::granted_window(socket)?;
         Ok(Self {
             window,
             capture: Mutex::new(Some(capture)),
             alive: Arc::new(AtomicBool::new(true)),
             options,
+            control,
         })
     }
 }
 
 impl WindowSource for GrantedWindowSource {
+    /// Only while the compositor grants control, and never after the share
+    /// ends. Host-core asks again on every host-state poll, so the viewer
+    /// learns when control is granted or taken back.
     fn accepts_remote_input(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+            && self.control.as_ref().is_some_and(RemoteControl::granted)
+    }
+
+    /// Compatibility mode hands a window's input to other programs; a
+    /// compositor grant is for this source alone.
+    fn allows_compatibility(&self) -> bool {
         false
+    }
+
+    fn input(&self, event: &InputEvent, focus: Option<WindowId>) {
+        // Host-core only passes events for streamed windows; this source
+        // streams one.
+        let named = match event {
+            InputEvent::PointerMove { window, .. }
+            | InputEvent::PointerButton { window, .. }
+            | InputEvent::PointerScroll { window, .. }
+            | InputEvent::Touch { window, .. } => Some(*window),
+            _ => focus,
+        };
+        if named != Some(self.window.id) || !self.accepts_remote_input() {
+            return;
+        }
+        if let Some(control) = &self.control {
+            control.inject(event);
+        }
     }
 
     fn list_windows(&self) -> Vec<WindowInfo> {

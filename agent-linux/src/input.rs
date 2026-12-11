@@ -70,7 +70,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
 
 /// evdev codes of the pointer buttons (BTN_LEFT and on); back and forward
 /// are the side buttons browsers use for them.
-fn button_code(button: PointerButton) -> u32 {
+pub(crate) fn button_code(button: PointerButton) -> u32 {
     match button {
         PointerButton::Left => 0x110,
         PointerButton::Right => 0x111,
@@ -82,6 +82,44 @@ fn button_code(button: PointerButton) -> u32 {
 
 /// evdev code of the left Shift key.
 const KEY_LEFTSHIFT: u32 = 42;
+
+/// The US layout, which text is typed in.
+fn us_keymap() -> Result<xkb::Keymap, String> {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        "us",
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .ok_or_else(|| "xkbcommon could not compile a US keymap".to_owned())
+}
+
+/// The characters `keymap` types, as (evdev code, with Shift).
+fn typeable(keymap: &xkb::Keymap) -> HashMap<char, (u32, bool)> {
+    let mut typeable = HashMap::new();
+    let (min, max) = (keymap.min_keycode().raw(), keymap.max_keycode().raw());
+    for code in min..=max {
+        for (level, shift) in [(0, false), (1, true)] {
+            for sym in keymap.key_get_syms_by_level(xkb::Keycode::new(code), 0, level) {
+                if let Some(c) = char::from_u32(xkb::keysym_to_utf32(*sym)) {
+                    if c != '\0' && code >= 8 {
+                        typeable.entry(c).or_insert((code - 8, shift));
+                    }
+                }
+            }
+        }
+    }
+    typeable
+}
+
+/// The characters the US layout types, for other ways of sending keys.
+pub(crate) fn us_typeable() -> Result<HashMap<char, (u32, bool)>, String> {
+    us_keymap().map(|keymap| typeable(&keymap))
+}
 
 pub struct Injector {
     conn: Connection,
@@ -117,17 +155,7 @@ impl Injector {
         let pointer = pointers.create_virtual_pointer(Some(&seat), &qh, ());
         let keyboard = keyboards.create_virtual_keyboard(&seat, &qh, ());
 
-        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let keymap = xkb::Keymap::new_from_names(
-            &context,
-            "",
-            "",
-            "us",
-            "",
-            None,
-            xkb::KEYMAP_COMPILE_NO_FLAGS,
-        )
-        .ok_or("xkbcommon could not compile a US keymap")?;
+        let keymap = us_keymap()?;
         let text = keymap.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1);
         let fd = memfd_create("windowcast-keymap", MemfdFlags::CLOEXEC)
             .map_err(|e| format!("memfd: {e}"))?;
@@ -141,19 +169,7 @@ impl Injector {
             text.len() as u32 + 1,
         );
 
-        let mut typeable = HashMap::new();
-        let (min, max) = (keymap.min_keycode().raw(), keymap.max_keycode().raw());
-        for code in min..=max {
-            for (level, shift) in [(0, false), (1, true)] {
-                for sym in keymap.key_get_syms_by_level(xkb::Keycode::new(code), 0, level) {
-                    if let Some(c) = char::from_u32(xkb::keysym_to_utf32(*sym)) {
-                        if c != '\0' && code >= 8 {
-                            typeable.entry(c).or_insert((code - 8, shift));
-                        }
-                    }
-                }
-            }
-        }
+        let typeable = typeable(&keymap);
         queue
             .roundtrip(&mut State)
             .map_err(|e| format!("wayland: {e}"))?;
