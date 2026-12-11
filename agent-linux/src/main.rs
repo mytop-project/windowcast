@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use windowcast_agent_linux::{LinuxSource, Options};
+use windowcast_agent_linux::{Options, SeatSource};
 use windowcast_host::{HostConfig, DEFAULT_LISTEN};
 
 #[tokio::main]
@@ -40,8 +40,12 @@ async fn main() {
         data_dir: data_dir(),
     };
     // Windows over RDP too, for clients that ask (sharp text).
+    let seat = SeatSource::new(options).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
     let source = match windowcast_rdp::host::WithRdp::new(
-        Arc::new(LinuxSource::new(options)),
+        Arc::new(seat),
         std::net::IpAddr::from([0, 0, 0, 0]),
     ) {
         Ok(source) => source,

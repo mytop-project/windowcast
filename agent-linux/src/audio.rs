@@ -250,6 +250,16 @@ pub struct WindowAudio {
 unsafe impl Send for WindowAudio {}
 
 impl WindowAudio {
+    /// A window whose process is already known (KWin reports it).
+    pub fn for_process(pid: u32) -> Self {
+        WindowAudio {
+            pid,
+            recording: None,
+            last_scan: None,
+            reported: None,
+        }
+    }
+
     /// Finds `window`'s process (needs sway); the recording starts on the
     /// stream's thread.
     pub fn open(window: WindowId) -> Result<Self, String> {

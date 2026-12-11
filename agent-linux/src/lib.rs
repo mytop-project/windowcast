@@ -14,10 +14,14 @@ pub mod capture;
 pub mod display;
 pub mod gamepad;
 pub mod input;
+mod kde;
 pub mod microphone;
 pub mod private;
+mod seat;
 mod source;
 pub mod sway;
 pub mod toplevels;
 
+pub use kde::KdeSource;
+pub use seat::SeatSource;
 pub use source::{GrantedWindowSource, LinuxSource, Options};

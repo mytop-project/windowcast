@@ -1,6 +1,6 @@
 //! The host agent for the platform the app is built for: agent-windows on
-//! Windows, agent-linux on Linux (a Wayland session; input and the desktop
-//! backend under sway). Elsewhere the host role says it is not available
+//! Windows, agent-linux on Linux (a Wayland session: KWin's own protocols
+//! under KDE Plasma, the ext protocols and sway elsewhere). Elsewhere the host role says it is not available
 //! yet and the client role works alone.
 
 #[cfg(windows)]
@@ -73,12 +73,12 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use windowcast_agent_linux::{LinuxSource, Options};
+    use windowcast_agent_linux::{Options, SeatSource};
     use windowcast_protocol::VideoCodec;
 
     use crate::config::HostSettings;
 
-    pub type Agent = LinuxSource;
+    pub type Agent = SeatSource;
     pub const NAME: &str = "Linux";
 
     fn options(settings: &HostSettings) -> Options {
@@ -93,7 +93,7 @@ mod imp {
         if std::env::var_os("WAYLAND_DISPLAY").is_none() {
             return Err("the Linux host needs a Wayland session (no WAYLAND_DISPLAY)".into());
         }
-        Ok(LinuxSource::new(options(settings)))
+        SeatSource::new(options(settings))
     }
 
     pub fn configure(agent: &Agent, settings: &HostSettings) -> Result<(), String> {

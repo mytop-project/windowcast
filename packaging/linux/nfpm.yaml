@@ -39,6 +39,7 @@ overrides:
       - libgcc-s1
       - libstdc++6
       - libpulse0
+      - libpipewire-0.3-0
       - libxkbcommon0
       - libpam0g
       - libgssapi-krb5-2
@@ -52,6 +53,7 @@ overrides:
       - libgcc
       - libstdc++
       - pulseaudio-libs
+      - pipewire-libs
       - libxkbcommon
       - pam
       - krb5-libs

@@ -383,8 +383,27 @@ fn copy_picture(picture: &video::Bgra<'_>) -> windowcast_host::Picture {
     }
 }
 
-struct WindowStream {
-    capture: Capture,
+/// Where a stream's pictures come from: an ext-image-copy-capture
+/// session (`Capture`), or KWin's screencast over PipeWire (`kde.rs`).
+pub(crate) trait Grabber: Send {
+    /// Waits up to `timeout` for a new picture; true when one came.
+    fn poll(&mut self, timeout: Duration) -> Result<bool, String>;
+    /// The latest picture, once there is one.
+    fn picture(&mut self) -> Option<windowcast_host::video::Bgra<'_>>;
+}
+
+impl Grabber for Capture {
+    fn poll(&mut self, timeout: Duration) -> Result<bool, String> {
+        Capture::poll(self, timeout)
+    }
+
+    fn picture(&mut self) -> Option<windowcast_host::video::Bgra<'_>> {
+        Capture::picture(self)
+    }
+}
+
+pub(crate) struct WindowStream {
+    capture: Box<dyn Grabber>,
     grant_alive: Option<Arc<AtomicBool>>,
     options: Options,
     encoder: Option<OpenH264>,
@@ -400,9 +419,9 @@ struct WindowStream {
 }
 
 impl WindowStream {
-    fn new(capture: Capture, options: &Options) -> Self {
+    pub(crate) fn new(capture: impl Grabber + 'static, options: &Options) -> Self {
         WindowStream {
-            capture,
+            capture: Box::new(capture),
             grant_alive: None,
             options: options.clone(),
             encoder: None,

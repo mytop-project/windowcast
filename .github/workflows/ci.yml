@@ -28,7 +28,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev pkg-config libpam0g-dev libkrb5-dev
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev libclang-dev pkg-config libpam0g-dev libkrb5-dev
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -197,7 +197,7 @@ jobs:
     steps:
       - name: Install system dependencies
         run: |
-          pacman -Syu --noconfirm --needed base-devel git rust nasm cmake sway swaylock wayland libxkbcommon xkeyboard-config pulseaudio libpulse moonlight-qt freerdp
+          pacman -Syu --noconfirm --needed base-devel git rust nasm cmake clang libpipewire sway swaylock wayland libxkbcommon xkeyboard-config pulseaudio libpulse moonlight-qt freerdp
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -247,3 +247,48 @@ jobs:
           WINDOWCAST_TEST_SWAYLOCK=1 cargo test -p windowcast-agent-linux --test lock -- --nocapture
           # A private session's headless sway, out of the lock screen's reach.
           WINDOWCAST_TEST_PRIVATE=1 WINDOWCAST_SWAY=/tmp/sway WLR_RENDERER=pixman             cargo test -p windowcast-agent-linux --test private -- --nocapture
+
+  linux-kwin:
+    # The Linux agent under KDE Plasma's compositor: a virtual KWin, with
+    # PipeWire for its screencast, runs a test window that the agent finds
+    # in KWin's window list, captures, streams over loopback and types into.
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install system dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust nasm cmake clang jq kwin pipewire wireplumber dbus mesa wayland libxkbcommon xkeyboard-config libpulse
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build the agent's tests
+        run: cargo test -p windowcast-agent-linux --test kde --no-run
+
+      - name: Capture and input under a virtual KWin
+        shell: bash
+        run: |
+          trap 'echo "--- kwin log"; cat /tmp/kwin.log; echo "--- pipewire log"; cat /tmp/pipewire.log' EXIT
+          export XDG_RUNTIME_DIR=/tmp/xdg
+          mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+          [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
+          # Older KWin releases let a program use its window list,
+          # screencast and fake input only when its desktop file asks.
+          test_bin=$(cargo test -p windowcast-agent-linux --test kde --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "kde") | .executable')
+          mkdir -p ~/.local/share/applications
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=windowcast KWin test' \
+            "Exec=$test_bin" 'NoDisplay=true' \
+            'X-KDE-Wayland-Interfaces=org_kde_plasma_window_management,zkde_screencast_unstable_v1,org_kde_kwin_fake_input' \
+            > ~/.local/share/applications/windowcast-kwin-test.desktop
+          dbus-run-session -- bash -euc '
+            pipewire > /tmp/pipewire.log 2>&1 &
+            wireplumber >> /tmp/pipewire.log 2>&1 &
+            for i in $(seq 1 100); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep 0.1; done
+            kwin_wayland --virtual --no-lockscreen --no-global-shortcuts \
+              --socket wayland-kwin --width 1280 --height 720 > /tmp/kwin.log 2>&1 &
+            for i in $(seq 1 200); do [ -S "$XDG_RUNTIME_DIR/wayland-kwin" ] && break; sleep 0.1; done
+            export WAYLAND_DISPLAY=wayland-kwin
+            WINDOWCAST_TEST_KWIN=1 cargo test -p windowcast-agent-linux --test kde -- --nocapture
+          '
