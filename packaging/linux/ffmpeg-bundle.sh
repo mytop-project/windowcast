@@ -9,7 +9,8 @@
 # commits. Only the encoders the host uses are built (h264_nvenc,
 # h264_vaapi, h264_amf), with no GPL or non-free parts; NVENC and AMF need
 # only their headers here and the driver at run time, VA-API needs the
-# system's libva. Needs git, a C compiler, make, pkg-config and libva-dev.
+# system's libva. Needs git, a C compiler, make, pkg-config, libva-dev and,
+# on x86_64, nasm.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
