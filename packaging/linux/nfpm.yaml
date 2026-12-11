@@ -32,6 +32,8 @@ contents:
     dst: /usr/lib/systemd/user/windowcast-agent.service
   - src: ${STAGE}/LICENSE
     dst: /usr/share/doc/windowcast/LICENSE
+# build.sh puts the bundled FFmpeg's files here, if it has them.
+#@FFMPEG@
 overrides:
   deb:
     depends:
@@ -46,6 +48,9 @@ overrides:
     recommends:
       # FFmpeg for GPU encoding; any of libavcodec 58 to 62 is taken.
       - libavcodec62 | libavcodec61 | libavcodec60 | libavcodec59 | libavcodec58
+      # VA-API, which the bundled FFmpeg needs to load.
+      - libva2
+      - libva-drm2
       - libgl1
       - libegl1
       - libwayland-client0
@@ -62,6 +67,7 @@ overrides:
     recommends:
       # FFmpeg for GPU encoding, as for the .deb.
       - (libavcodec.so.62()(64bit) or libavcodec.so.61()(64bit) or libavcodec.so.60()(64bit) or libavcodec.so.59()(64bit) or libavcodec.so.58()(64bit))
+      - libva
       - mesa-libGL
       - mesa-libEGL
       - libwayland-client

@@ -49,3 +49,13 @@ The MIT licence text, as these crates carry it:
   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+FFmpeg (libavcodec and libavutil), in the Linux packages only
+  https://ffmpeg.org/
+  Authors: the FFmpeg developers.
+  Licensed under the GNU Lesser General Public License, version 2.1 or
+  later. The Linux packages carry a build of FFmpeg with only its GPU H.264
+  encoders and no GPL or non-free parts, as shared libraries in
+  lib/windowcast/ffmpeg, which windowcast loads at run time and which can
+  be replaced. That folder holds the licence and SOURCE, naming the FFmpeg
+  commit it was built from; packaging/linux/ffmpeg-bundle.sh builds it.

@@ -55,8 +55,20 @@ for b in $BINS; do
     [ -z "$missing" ] || fail "$b needs libraries this machine lacks: $missing"
 done
 
+# The bundled FFmpeg loads from its own folder: libavcodec finds the
+# libavutil beside it once that is loaded, as the host loads them.
+ff=$pkg/lib/windowcast/ffmpeg
+if [ -d "$ff" ]; then
+    [ -f "$ff/SOURCE" ] && [ -f "$ff/COPYING.LGPLv2.1" ] || fail "the bundled FFmpeg lacks its source note or licence"
+    missing=$(LD_LIBRARY_PATH=$ff ldd "$ff"/libavcodec.so.* | grep 'not found' || true)
+    [ -z "$missing" ] || fail "the bundled FFmpeg needs libraries this machine lacks: $missing"
+fi
+
 sh "$pkg/install.sh" --autostart
 for b in $BINS; do [ -x "$HOME/.local/bin/$b" ] || fail "$b not installed"; done
+if [ -d "$ff" ]; then
+    ls "$HOME/.local/lib/windowcast/ffmpeg"/libavcodec.so.* >/dev/null 2>&1 || fail "the bundled FFmpeg was not installed beside the programs"
+fi
 manifest=$HOME/.local/share/$NAME/install-manifest
 [ -f "$manifest" ] || fail "no manifest"
 [ -x "$HOME/.local/share/$NAME/uninstall.sh" ] || fail "no uninstall.sh left beside the manifest"

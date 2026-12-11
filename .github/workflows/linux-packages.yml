@@ -50,7 +50,7 @@ jobs:
         run: |
           set -eu
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev libclang-dev pkg-config libpam0g-dev libkrb5-dev libavcodec-dev libavutil-dev \
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev libclang-dev pkg-config libpam0g-dev libkrb5-dev libavcodec-dev libavutil-dev libva-dev \
             squashfs-tools zstd shellcheck desktop-file-utils
 
       - name: Check the scripts
@@ -81,11 +81,20 @@ jobs:
             cp "target/release/$b" bins/
           done
 
+      # The FFmpeg the GPU encoders fall back to, with only those encoders.
+      - name: Build the bundled FFmpeg
+        run: sh packaging/linux/ffmpeg-bundle.sh "$RUNNER_TEMP/ffmpeg-bundle" ffmpeg-bundle
+
+      - name: The bundled FFmpeg loads and has every GPU encoder
+        env:
+          WINDOWCAST_TEST_FFMPEG_FOLDER: ${{ github.workspace }}/ffmpeg-bundle
+        run: cargo test --release -p windowcast-ffmpeg the_bundled_ffmpeg -- --nocapture
+
       - name: Build the packages
         env:
           ARCH: ${{ matrix.arch }}
           TOOLS_DIR: ${{ runner.temp }}/linux-tools
-        run: sh packaging/linux/build.sh --arch "$ARCH" --bins bins --out linux
+        run: sh packaging/linux/build.sh --arch "$ARCH" --bins bins --ffmpeg ffmpeg-bundle --out linux
 
       - name: Install and remove it again (tarball and single file)
         run: sh packaging/linux/test.sh linux "${{ matrix.arch }}"
@@ -105,9 +114,11 @@ jobs:
             done
             test -f /usr/lib/systemd/user/windowcast-agent.service
             test -f /usr/share/applications/windowcast.desktop
+            missing=$(LD_LIBRARY_PATH=/usr/lib/windowcast/ffmpeg ldd /usr/lib/windowcast/ffmpeg/libavcodec.so.* | grep "not found" || true)
+            if [ -n "$missing" ]; then echo "bundled FFmpeg: $missing"; exit 1; fi
             if [ -e /etc/systemd/user/graphical-session.target.wants/windowcast-agent.service ]; then echo "the unit is enabled"; exit 1; fi
             apt-get remove -y -qq windowcast
-            for f in /usr/bin/windowcast-app /usr/lib/systemd/user/windowcast-agent.service /usr/share/applications/windowcast.desktop; do
+            for f in /usr/bin/windowcast-app /usr/lib/systemd/user/windowcast-agent.service /usr/share/applications/windowcast.desktop /usr/lib/windowcast/ffmpeg; do
               if [ -e "$f" ]; then echo "left behind: $f"; exit 1; fi
             done'
 
@@ -124,6 +135,8 @@ jobs:
               if [ -n "$missing" ]; then echo "$b: $missing"; exit 1; fi
             done
             test -f /usr/lib/systemd/user/windowcast-agent.service
+            missing=$(LD_LIBRARY_PATH=/usr/lib/windowcast/ffmpeg ldd /usr/lib/windowcast/ffmpeg/libavcodec.so.* | grep "not found" || true)
+            if [ -n "$missing" ]; then echo "bundled FFmpeg: $missing"; exit 1; fi
             rpm -e windowcast
             if [ -e /usr/bin/windowcast-app ]; then echo "left behind"; exit 1; fi'
 

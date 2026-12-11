@@ -733,6 +733,32 @@ mod tests {
         }
     }
 
+    /// The FFmpeg packaging/linux/ffmpeg-bundle.sh built, where
+    /// `WINDOWCAST_TEST_FFMPEG_FOLDER` names it (CI): it loads and has every
+    /// GPU encoder, which fail here only for want of a GPU.
+    #[test]
+    fn the_bundled_ffmpeg_loads_and_has_every_gpu_encoder() {
+        let Some(folder) = std::env::var_os("WINDOWCAST_TEST_FFMPEG_FOLDER") else {
+            return;
+        };
+        let folder = PathBuf::from(folder);
+        let lib = open_in(&folder, "bundled").unwrap();
+        eprintln!("using {}", lib.describe());
+        let lib = Arc::new(lib);
+        let settings = Settings {
+            width: 320,
+            height: 240,
+            fps: 30,
+            bitrate: 1_000_000,
+        };
+        for backend in Backend::ALL {
+            if let Err(e) = Encoder::open(lib.clone(), backend, settings) {
+                eprintln!("{e}");
+                assert!(!e.contains("built without it"), "{e}");
+            }
+        }
+    }
+
     #[test]
     fn a_folder_without_ffmpeg_is_refused_with_its_name() {
         let e = open_in(Path::new("/nonexistent/ffmpeg"), "test")

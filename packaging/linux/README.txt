@@ -13,6 +13,9 @@ In this package
                               streams one and checks the frames
   bin/windowcast-testhost     a host that streams a test pattern, to try a
                               client without capturing real windows
+  lib/windowcast/ffmpeg/      FFmpeg's libraries for GPU encoding (NVENC,
+                              VA-API, AMF), used when the computer has no
+                              FFmpeg of its own; LGPL, see its SOURCE
   install.sh, uninstall.sh    per-user install without root, and its removal
   LICENSE                     GPL-3.0-only
 

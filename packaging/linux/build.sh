@@ -1,9 +1,11 @@
 #!/bin/sh
 # Makes the Linux packages for one architecture from its built programs:
 #
-#   packaging/linux/build.sh --arch x86_64 --bins DIR --out DIR [--version V] [--release R]
+#   packaging/linux/build.sh --arch x86_64 --bins DIR --out DIR [--ffmpeg DIR] [--version V] [--release R]
 #
-# DIR holds the four programs built for that architecture.
+# DIR holds the four programs built for that architecture. --ffmpeg names
+# what ffmpeg-bundle.sh left, the FFmpeg the GPU encoders fall back to; it
+# goes in lib/windowcast/ffmpeg beside bin/ in every format.
 # In OUT it leaves, named for the architecture and the version:
 #   windowcast-linux-<arch>.tar.zst      the portable tarball
 #   windowcast-linux-<arch>.run          one runnable file (uruntime + squashfs)
@@ -40,6 +42,7 @@ while [ $# -gt 0 ]; do
     case $1 in
     --arch) ARCH=$2 ;;
     --bins) BINDIR=$2 ;;
+    --ffmpeg) FFMPEGDIR=$2 ;;
     --out) OUT=$2 ;;
     --version) VERSION=$2 ;;
     --release) RELEASE=$2 ;;
@@ -53,6 +56,7 @@ aarch64) NFPM_ARCH=arm64 NFPM_DL=arm64 RPM_ARCH=aarch64 ;;
 *) die "--arch is x86_64 or aarch64" ;;
 esac
 [ -d "$BINDIR" ] || die "--bins DIR is needed"
+[ -z "${FFMPEGDIR:-}" ] || [ -f "$FFMPEGDIR/SOURCE" ] || die "--ffmpeg $FFMPEGDIR is not what ffmpeg-bundle.sh leaves"
 [ -n "$OUT" ] || die "--out DIR is needed"
 for b in $BINS; do [ -x "$BINDIR/$b" ] || die "$BINDIR/$b is missing or not executable"; done
 if [ -z "$VERSION" ]; then
@@ -89,6 +93,13 @@ dir=$NAME-linux-$ARCH
 S=$WORK/stage/$dir
 mkdir -p "$S/bin" "$S/share/applications"
 for b in $BINS; do install -m 755 "$BINDIR/$b" "$S/bin/$b"; done
+if [ -n "${FFMPEGDIR:-}" ]; then
+    mkdir -p "$S/lib/windowcast/ffmpeg"
+    for f in "$FFMPEGDIR"/*; do
+        case $f in *.so.*) mode=755 ;; *) mode=644 ;; esac
+        install -m "$mode" "$f" "$S/lib/windowcast/ffmpeg/"
+    done
+fi
 install -m 644 "$here/$DESKTOP_ID.desktop" "$S/share/applications/$DESKTOP_ID.desktop"
 mkdir -p "$S/share/systemd/user"
 install -m 644 "$here/$UNIT" "$S/share/systemd/user/$UNIT"
@@ -131,6 +142,14 @@ cp "$here/nfpm.yaml" "$WORK/nfpm.yaml"
 for v in NFPM_ARCH PKG_VERSION PKG_RELEASE STAGE PKGFILES GLIBC_MIN; do
     sed -i "s|\${$v}|$(printenv "$v")|g" "$WORK/nfpm.yaml"
 done
+# The bundled FFmpeg's files, one entry each, where the placeholder is.
+: >"$WORK/ffmpeg-contents"
+if [ -d "$S/lib/windowcast/ffmpeg" ]; then
+    for f in "$S/lib/windowcast/ffmpeg"/*; do
+        printf '  - src: %s\n    dst: /usr/lib/windowcast/ffmpeg/%s\n' "$f" "$(basename "$f")" >>"$WORK/ffmpeg-contents"
+    done
+fi
+sed -i -e "/^#@FFMPEG@\$/r $WORK/ffmpeg-contents" -e '/^#@FFMPEG@$/d' "$WORK/nfpm.yaml"
 # shellcheck disable=SC2016
 if grep -q '\${' "$WORK/nfpm.yaml"; then die "nfpm.yaml has a variable build.sh does not fill"; fi
 "$TOOLS/nfpm" package --config "$WORK/nfpm.yaml" --packager deb --target "$OUT/${NAME}_${FULL}_$NFPM_ARCH.deb"

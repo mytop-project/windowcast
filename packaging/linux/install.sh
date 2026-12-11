@@ -91,17 +91,19 @@ case $PREFIX in "" | /*) ;; *) die "--prefix must be an absolute path" ;; esac
 
 if [ -n "$PREFIX" ]; then
     BIN_DIR=$PREFIX/bin
+    LIB_DIR=$PREFIX/lib
     DATA_HOME=$PREFIX/share
 else
     [ "$(id -u)" != 0 ] || die "this is a per-user install; as root use the .deb or .rpm, or --prefix /usr/local"
     BIN_DIR=$HOME/.local/bin
+    LIB_DIR=$HOME/.local/lib
     DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
 fi
 CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 STATE_DIR=$DATA_HOME/$NAME
 MANIFEST=$STATE_DIR/install-manifest
 
-for p in "$BIN_DIR" "$DATA_HOME" "$CONFIG_HOME"; do
+for p in "$BIN_DIR" "$LIB_DIR" "$DATA_HOME" "$CONFIG_HOME"; do
     case $p in *"$TAB"* | *"
 "*) die "a path with a tab or newline in it cannot be recorded: $p" ;; esac
 done
@@ -225,6 +227,13 @@ if [ -f "$MANIFEST" ]; then grep -E "^(file|dir)$TAB" "$MANIFEST" >>"$ENTRIES" |
 
 replaced=
 for b in $BINS; do put "$SRC/bin/$b" "$BIN_DIR/$b" 755; done
+# The bundled FFmpeg, where the programs look for it: ../lib/windowcast/ffmpeg.
+if [ -d "$SRC/lib/windowcast/ffmpeg" ]; then
+    for f in "$SRC/lib/windowcast/ffmpeg"/*; do
+        case $f in *.so.*) mode=755 ;; *) mode=644 ;; esac
+        put "$f" "$LIB_DIR/windowcast/ffmpeg/$(basename "$f")" "$mode"
+    done
+fi
 if [ -f "$SRC/uninstall.sh" ]; then put "$SRC/uninstall.sh" "$STATE_DIR/uninstall.sh" 755; fi
 
 bindir_esc=$(printf '%s' "$BIN_DIR" | sed 's/[\\&|]/\\&/g')
