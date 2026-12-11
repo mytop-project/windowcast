@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-11
+
 ### Added
 - The Linux host runs under KDE Plasma, through KWin's own window, screencast and input protocols. `SeatSource` picks KWin or the wlroots protocols for the session it finds.
 - Whole-desktop mode: each display is listed beside the windows (`WindowKind::Display`, `WindowId::display`) and streams, takes input and ends as a window does, on sway, KDE Plasma and Windows.
