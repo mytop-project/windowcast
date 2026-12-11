@@ -14,6 +14,8 @@
 //!   on a thread beside it.
 //! - `cursor`: the host's pointer shape, shown as the stream window's own
 //!   pointer while input goes to the host.
+//! - `gamepad`: up to four XInput pads, sent to the host from the stream
+//!   window in front while it sends input.
 //!
 //! On Linux, `linux` is the same end for a Wayland desktop (mytop-project/tracker#615):
 //! a top-level window per stream, OpenH264 decoding into `wl_shm` buffers,
@@ -26,6 +28,8 @@ mod audio;
 pub mod cursor;
 #[cfg(windows)]
 mod decoder;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod gamepad;
 #[cfg(windows)]
 mod microphone;
 #[cfg(windows)]

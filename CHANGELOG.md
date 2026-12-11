@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - The Linux host runs under KDE Plasma, through KWin's own window, screencast and input protocols. `SeatSource` picks KWin or the wlroots protocols for the session it finds.
 - Whole-desktop mode: each display is listed beside the windows (`WindowKind::Display`, `WindowId::display`) and streams, takes input and ends as a window does, on sway, KDE Plasma and Windows.
+- The Windows viewer sends up to four XInput gamepads to the host from the stream window in front while it sends input. A window that loses the front lets go of every button and keeps the host's pad plugged in.
 - `serve_until` runs a host until a switch turns it off, then ends the sessions it started, so an application can pause sharing and share again.
 - Linux embedders can use `LinuxSource::window_only` to disallow desktop crop capture.
 - Linux embedders can use `LinuxSource::video_only` for per-window video without audio, remote input, or remote session switching.

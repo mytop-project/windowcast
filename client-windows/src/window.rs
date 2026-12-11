@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::cursor::Pointers;
 use crate::decoder::Decoder;
+use crate::gamepad::{self, Pads};
 use crate::present::{self, Presenter};
 use crate::{Display, Placement, Shared, SharedStats, StreamSource};
 
@@ -459,6 +460,10 @@ fn show(
     let (mut active, name) = Path::open(source, &device, session, window)?;
     shared.stats.lock().expect("stats").decoder = name;
     let mut pending: Option<(Path, u32, String)> = None;
+    let mut pads = Unplug {
+        session,
+        pads: Pads::new(Instant::now()),
+    };
     let mut second = Instant::now();
     let (mut shown_then, mut bytes_then) = (0u64, 0u64);
     loop {
@@ -481,6 +486,13 @@ fn show(
         let mut pointer_changed = send_input != state.send_input;
         state.send_input = send_input;
         for event in state.input.drain(..) {
+            let _ = session.send_input(event);
+        }
+        let in_front = unsafe { GetForegroundWindow() } == hwnd;
+        for event in pads
+            .pads
+            .poll(send_input && in_front, Instant::now(), gamepad::read)
+        {
             let _ = session.send_input(event);
         }
         let host_pointer = session.cursor(window).map(|cursor| {
@@ -554,6 +566,21 @@ fn show(
             &mut shown_then,
             &mut bytes_then,
         );
+    }
+}
+
+/// The window's gamepads, unplugged on the host however the window's loop
+/// ends.
+struct Unplug<'a> {
+    session: &'a ClientSession,
+    pads: Pads,
+}
+
+impl Drop for Unplug<'_> {
+    fn drop(&mut self) {
+        for event in self.pads.unplug_all() {
+            let _ = self.session.send_input(event);
+        }
     }
 }
 
