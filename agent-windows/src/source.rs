@@ -235,6 +235,7 @@ fn route_secure_input(
 impl WindowSource for WindowsSource {
     fn list_windows(&self) -> Vec<WindowInfo> {
         let mut windows = windows_list::list();
+        windows.extend(crate::displays::entries());
         use windowcast_secure_helper::SecureScreenStatus;
         let status = self.secure.permission_status();
         let notice = match status {
@@ -365,7 +366,9 @@ impl WindowSource for WindowsSource {
             return self.open(window, codec);
         }
         check_window(window)?;
-        Ok(Box::new(self.open_stream(window, codec, true)))
+        // A whole display is its own desktop capture.
+        let desktop = window.display_index().is_none();
+        Ok(Box::new(self.open_stream(window, codec, desktop)))
     }
 
     fn gamepads(&self) -> Option<Result<Box<dyn windowcast_host::gamepad::GamepadSink>, String>> {
@@ -379,6 +382,11 @@ impl WindowSource for WindowsSource {
         if window == SECURE_DESKTOP_WINDOW_ID {
             return Some(Err(
                 "the secure desktop is available only through its helper stream".into(),
+            ));
+        }
+        if window.display_index().is_some() {
+            return Some(Err(
+                "a whole display streams on this session's video only".into()
             ));
         }
         if let Err(e) = check_window(window) {
@@ -408,14 +416,26 @@ impl WindowSource for WindowsSource {
         &self,
         window: WindowId,
     ) -> Option<Result<Box<dyn windowcast_host::audio::AudioSource>, String>> {
+        // A whole display's sound is the PC's: not captured yet.
+        if window.display_index().is_some() {
+            return None;
+        }
         Some(crate::audio::ProcessAudio::open(window).map(|audio| Box::new(audio) as _))
+    }
+}
+
+/// Whether `window`, or a whole display, is still there.
+fn alive(window: WindowId) -> bool {
+    match window.display_index() {
+        Some(index) => crate::displays::get(index).is_some(),
+        None => unsafe { IsWindow(Some(windows_list::hwnd(window))) }.as_bool(),
     }
 }
 
 /// Windows stream whether or not the PC is locked: their own capture goes
 /// on while the lock screen is up (docs/BACKENDS.md, "A locked host").
 fn check_window(window: WindowId) -> Result<(), String> {
-    if !unsafe { IsWindow(Some(windows_list::hwnd(window))) }.as_bool() {
+    if !alive(window) {
         return Err("no such window".into());
     }
     Ok(())
@@ -692,10 +712,14 @@ impl WindowStream {
         self.desktop && lock::input_desktop_reachable()
     }
 
-    /// A new capture of the screen or of the window on its own.
+    /// A new capture of the screen or of the window on its own, or of a
+    /// whole display.
     fn capture(&self, screen: bool) -> Option<Capture> {
         let hwnd = windows_list::hwnd(self.window);
-        let capture = if screen {
+        let capture = if let Some(index) = self.window.display_index() {
+            let display = crate::displays::get(index)?;
+            Capture::monitor(display.monitor)
+        } else if screen {
             Capture::desktop(hwnd)
         } else {
             Capture::window(hwnd)
@@ -859,7 +883,6 @@ impl FrameSource for WindowStream {
             }
         }
         capture::init_thread();
-        let hwnd = windows_list::hwnd(self.window);
         if self.state.is_none() {
             let screen = self.wants_screen();
             let capture = self.capture(screen)?;
@@ -873,7 +896,7 @@ impl FrameSource for WindowStream {
             });
         }
         loop {
-            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            if !alive(self.window) {
                 return None;
             }
             // A cut of the screen would show the lock screen: while the PC

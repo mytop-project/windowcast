@@ -139,6 +139,13 @@ impl Capture {
         })
     }
 
+    /// Captures a whole display: whole-desktop mode.
+    pub fn monitor(monitor: HMONITOR) -> windows::core::Result<Self> {
+        init_thread();
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        Self::start(unsafe { interop.CreateForMonitor(monitor)? }, None)
+    }
+
     /// Captures the whole screen `window` is on; [`Self::picture`] is the
     /// window's bounds cut out of it, with whatever covers the window.
     pub fn desktop(window: HWND) -> windows::core::Result<Self> {

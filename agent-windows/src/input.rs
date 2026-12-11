@@ -246,8 +246,16 @@ pub fn screen_point(rect: &RECT, x: f32, y: f32) -> (i32, i32) {
     )
 }
 
+/// Where a streamed window, or a whole display, is on the screen.
+fn area(window: WindowId) -> Option<RECT> {
+    match window.display_index() {
+        Some(index) => crate::displays::get(index).map(|display| display.rect),
+        None => bounds(hwnd(window)),
+    }
+}
+
 fn move_to(window: WindowId, x: f32, y: f32) {
-    let Some(rect) = bounds(hwnd(window)) else {
+    let Some(rect) = area(window) else {
         return;
     };
     let (sx, sy) = screen_point(&rect, x, y);
@@ -278,6 +286,10 @@ fn move_to(window: WindowId, x: f32, y: f32) {
 /// key or text anyway would deliver it to whichever window the switch left
 /// in front instead of `window`.
 fn bring_forward(window: WindowId) -> bool {
+    // On a whole display, input goes wherever Windows' focus is.
+    if window.display_index().is_some() {
+        return true;
+    }
     let target = hwnd(window);
     unsafe {
         if GetForegroundWindow() == target {
