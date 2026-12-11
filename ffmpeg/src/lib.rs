@@ -5,9 +5,10 @@
 //! FFmpeg is loaded when an encoder is first asked for, not linked, so a
 //! program built with this crate starts on a machine without it. Which
 //! FFmpeg is the owner's choice ([`Source`]): the system's, the copy that
-//! ships with windowcast, or one in a folder they name. Only an FFmpeg with
-//! the major versions the build's headers had is used, because the
-//! structures' layout changes between them; any other is refused with a
+//! ships with windowcast, or one in a folder they name. The structures'
+//! layout changes between FFmpeg's major versions, so the build lays them
+//! out once for each release it has headers for (build.rs) and takes an
+//! FFmpeg of any of those, newest first; any other is refused with a
 //! reason. The first one loaded serves the rest of the process.
 //!
 //! The pictures come in as NV12 in memory. NVENC and AMF take those as they

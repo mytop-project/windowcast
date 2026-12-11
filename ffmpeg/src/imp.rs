@@ -10,20 +10,131 @@ use libloading::Library as Dl;
 
 use super::{Backend, Settings, Source};
 
-#[allow(
-    non_camel_case_types,
-    non_snake_case,
-    non_upper_case_globals,
-    dead_code,
-    clippy::all
-)]
-mod sys {
-    include!(concat!(env!("OUT_DIR"), "/ffmpeg.rs"));
+/// What differs between FFmpeg releases: where the fields of its
+/// structures are and what its constants are. One is generated for each
+/// release the build has headers for (build.rs).
+trait Layout: Sync {
+    /// libavcodec's and libavutil's major versions.
+    fn majors(&self) -> (u32, u32);
+    fn vaapi_device(&self) -> c_int;
+    /// The context's size and rate, and its pixel format: NV12, or VA-API
+    /// surfaces.
+    unsafe fn context(&self, ctx: *mut Opaque, settings: &Settings, on_gpu: bool);
+    unsafe fn context_frames(&self, ctx: *mut Opaque, frames: *mut Opaque);
+    /// The GPU's NV12 frames, in the buffer `av_hwframe_ctx_alloc` gave.
+    unsafe fn frames(&self, frames: *mut Opaque, settings: &Settings);
+    /// An NV12 picture of the settings' size, before its buffer is made.
+    unsafe fn picture(&self, frame: *mut Opaque, settings: &Settings);
+    /// The luma and chroma planes' pointers and strides.
+    unsafe fn planes(&self, frame: *mut Opaque) -> ([*mut u8; 2], [usize; 2]);
+    unsafe fn stamp(&self, frame: *mut Opaque, pts: i64, keyframe: bool);
+    unsafe fn packet(&self, packet: *mut Opaque) -> (*const u8, usize);
 }
 
-use sys::{
-    AVBufferRef, AVCodec, AVCodecContext, AVDictionary, AVFrame, AVHWFramesContext, AVPacket,
-};
+/// FFmpeg's objects as the shared code sees them: only through a layout.
+enum Opaque {}
+
+macro_rules! layout {
+    ($name:ident, $file:literal) => {
+        mod $name {
+            use std::ffi::c_int;
+
+            use super::{Opaque, Settings};
+
+            #[allow(
+                non_camel_case_types,
+                non_snake_case,
+                non_upper_case_globals,
+                dead_code,
+                clippy::all
+            )]
+            mod sys {
+                include!(concat!(env!("OUT_DIR"), "/", $file));
+            }
+
+            pub(super) struct Fields;
+            pub(super) static LAYOUT: Fields = Fields;
+
+            impl super::Layout for Fields {
+                fn majors(&self) -> (u32, u32) {
+                    (sys::LIBAVCODEC_VERSION_MAJOR, sys::LIBAVUTIL_VERSION_MAJOR)
+                }
+
+                fn vaapi_device(&self) -> c_int {
+                    sys::AV_HWDEVICE_TYPE_VAAPI as c_int
+                }
+
+                unsafe fn context(&self, ctx: *mut Opaque, settings: &Settings, on_gpu: bool) {
+                    let ctx = &mut *(ctx as *mut sys::AVCodecContext);
+                    let fps = settings.fps.max(1) as c_int;
+                    ctx.width = settings.width as c_int;
+                    ctx.height = settings.height as c_int;
+                    ctx.time_base = sys::AVRational { num: 1, den: fps };
+                    ctx.framerate = sys::AVRational { num: fps, den: 1 };
+                    ctx.pix_fmt = if on_gpu {
+                        sys::AV_PIX_FMT_VAAPI
+                    } else {
+                        sys::AV_PIX_FMT_NV12
+                    } as _;
+                }
+
+                unsafe fn context_frames(&self, ctx: *mut Opaque, frames: *mut Opaque) {
+                    (*(ctx as *mut sys::AVCodecContext)).hw_frames_ctx =
+                        frames as *mut sys::AVBufferRef;
+                }
+
+                unsafe fn frames(&self, frames: *mut Opaque, settings: &Settings) {
+                    let buffer = &*(frames as *mut sys::AVBufferRef);
+                    let frames = &mut *(buffer.data as *mut sys::AVHWFramesContext);
+                    frames.format = sys::AV_PIX_FMT_VAAPI as _;
+                    frames.sw_format = sys::AV_PIX_FMT_NV12 as _;
+                    frames.width = settings.width as c_int;
+                    frames.height = settings.height as c_int;
+                    frames.initial_pool_size = 4;
+                }
+
+                unsafe fn picture(&self, frame: *mut Opaque, settings: &Settings) {
+                    let frame = &mut *(frame as *mut sys::AVFrame);
+                    frame.width = settings.width as c_int;
+                    frame.height = settings.height as c_int;
+                    frame.format = sys::AV_PIX_FMT_NV12 as c_int;
+                }
+
+                unsafe fn planes(&self, frame: *mut Opaque) -> ([*mut u8; 2], [usize; 2]) {
+                    let frame = &*(frame as *mut sys::AVFrame);
+                    (
+                        [frame.data[0], frame.data[1]],
+                        [frame.linesize[0] as usize, frame.linesize[1] as usize],
+                    )
+                }
+
+                unsafe fn stamp(&self, frame: *mut Opaque, pts: i64, keyframe: bool) {
+                    let frame = &mut *(frame as *mut sys::AVFrame);
+                    frame.pts = pts;
+                    frame.pict_type = if keyframe {
+                        sys::AV_PICTURE_TYPE_I
+                    } else {
+                        sys::AV_PICTURE_TYPE_NONE
+                    } as _;
+                }
+
+                unsafe fn packet(&self, packet: *mut Opaque) -> (*const u8, usize) {
+                    let packet = &*(packet as *mut sys::AVPacket);
+                    (packet.data, packet.size as usize)
+                }
+            }
+        }
+    };
+}
+
+include!(concat!(env!("OUT_DIR"), "/layouts.rs"));
+
+type AVBufferRef = Opaque;
+type AVCodec = Opaque;
+type AVCodecContext = Opaque;
+type AVDictionary = Opaque;
+type AVFrame = Opaque;
+type AVPacket = Opaque;
 
 /// `AVERROR(EAGAIN)` on Linux.
 const EAGAIN: c_int = -11;
@@ -71,6 +182,7 @@ struct Functions {
 /// A loaded FFmpeg.
 pub struct Library {
     f: Functions,
+    layout: &'static dyn Layout,
     /// Where it came from, for the host's status.
     origin: String,
     // Kept loaded for as long as the functions are used.
@@ -131,29 +243,61 @@ pub fn load(source: &Source) -> Result<Arc<Library>, String> {
     result
 }
 
-fn avcodec_name() -> String {
-    format!("libavcodec.so.{}", sys::LIBAVCODEC_VERSION_MAJOR)
+fn avcodec_name(layout: &dyn Layout) -> String {
+    format!("libavcodec.so.{}", layout.majors().0)
 }
 
-fn avutil_name() -> String {
-    format!("libavutil.so.{}", sys::LIBAVUTIL_VERSION_MAJOR)
+fn avutil_name(layout: &dyn Layout) -> String {
+    format!("libavutil.so.{}", layout.majors().1)
+}
+
+/// The FFmpeg releases this build takes, for messages.
+fn accepted() -> String {
+    let names: Vec<String> = LAYOUTS
+        .iter()
+        .map(|layout| format!("libavcodec {}", layout.majors().0))
+        .collect();
+    names.join(" or ")
+}
+
+/// Tries each release this build has a layout for, newest first, and says
+/// why none loaded.
+fn first(
+    mut open: impl FnMut(&'static dyn Layout) -> Result<Library, String>,
+) -> Result<Library, String> {
+    let mut reasons = Vec::new();
+    for layout in LAYOUTS.iter().rev() {
+        match open(*layout) {
+            Ok(lib) => return Ok(lib),
+            Err(e) => reasons.push(e),
+        }
+    }
+    Err(reasons.join("; "))
 }
 
 fn open_system() -> Result<Library, String> {
-    open(
-        Path::new(&avutil_name()),
-        Path::new(&avcodec_name()),
-        "the system's",
-    )
+    first(|layout| {
+        open(
+            layout,
+            Path::new(&avutil_name(layout)),
+            Path::new(&avcodec_name(layout)),
+            "the system's",
+        )
+    })
     .map_err(|e| format!("the system's FFmpeg: {e}"))
 }
 
 fn open_bundled() -> Result<Library, String> {
     let dirs = super::bundled_dirs();
-    let Some(dir) = dirs.iter().find(|dir| dir.join(avcodec_name()).exists()) else {
+    let found = dirs.iter().find(|dir| {
+        LAYOUTS
+            .iter()
+            .any(|layout| dir.join(avcodec_name(*layout)).exists())
+    });
+    let Some(dir) = found else {
         return Err(format!(
             "no bundled FFmpeg ({} in none of {})",
-            avcodec_name(),
+            accepted(),
             dirs.iter()
                 .map(|d| d.display().to_string())
                 .collect::<Vec<_>>()
@@ -165,15 +309,28 @@ fn open_bundled() -> Result<Library, String> {
 
 fn open_in(dir: &Path, origin: &str) -> Result<Library, String> {
     let dir: PathBuf = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    open(&dir.join(avutil_name()), &dir.join(avcodec_name()), origin)
-        .map_err(|e| format!("FFmpeg in {}: {e}", dir.display()))
+    first(|layout| {
+        open(
+            layout,
+            &dir.join(avutil_name(layout)),
+            &dir.join(avcodec_name(layout)),
+            origin,
+        )
+    })
+    .map_err(|e| format!("FFmpeg in {}: {e}", dir.display()))
 }
 
 /// Loads libavutil first, so that libavcodec, which needs it, gets this
 /// one and not another the loader would find.
-fn open(avutil: &Path, avcodec: &Path, origin: &str) -> Result<Library, String> {
+fn open(
+    layout: &'static dyn Layout,
+    avutil: &Path,
+    avcodec: &Path,
+    origin: &str,
+) -> Result<Library, String> {
     let avutil_lib = unsafe { Dl::new(avutil) }.map_err(|e| e.to_string())?;
     let avcodec_lib = unsafe { Dl::new(avcodec) }.map_err(|e| e.to_string())?;
+    let (want_codec, want_util) = layout.majors();
     macro_rules! get {
         ($lib:expr, $name:ident) => {
             *unsafe { $lib.get(concat!(stringify!($name), "\0").as_bytes()) }
@@ -213,11 +370,10 @@ fn open(avutil: &Path, avcodec: &Path, origin: &str) -> Result<Library, String> 
     // another build; the versions it reports decide.
     let codec = unsafe { (f.avcodec_version)() } >> 16;
     let util = unsafe { (f.avutil_version)() } >> 16;
-    if codec != sys::LIBAVCODEC_VERSION_MAJOR || util != sys::LIBAVUTIL_VERSION_MAJOR {
+    if codec != want_codec || util != want_util {
         return Err(format!(
-            "libavcodec {codec} and libavutil {util}, where this build needs {} and {}",
-            sys::LIBAVCODEC_VERSION_MAJOR,
-            sys::LIBAVUTIL_VERSION_MAJOR
+            "{} is libavcodec {codec} with libavutil {util}, where this build needs libavutil {want_util} with it",
+            avcodec.display()
         ));
     }
     // Errors are returned and said by the host; FFmpeg's own log stays quiet
@@ -225,6 +381,7 @@ fn open(avutil: &Path, avcodec: &Path, origin: &str) -> Result<Library, String> 
     unsafe { (f.av_log_set_level)(16) }; // AV_LOG_ERROR
     Ok(Library {
         f,
+        layout,
         origin: origin.to_owned(),
         _avcodec: avcodec_lib,
         _avutil: avutil_lib,
@@ -308,19 +465,12 @@ impl Encoder {
         if self.context.is_null() {
             return Err("out of memory".into());
         }
-        let fps = self.settings.fps.max(1) as c_int;
-        {
-            let ctx = &mut *self.context;
-            ctx.width = self.settings.width as c_int;
-            ctx.height = self.settings.height as c_int;
-            ctx.time_base = sys::AVRational { num: 1, den: fps };
-            ctx.framerate = sys::AVRational { num: fps, den: 1 };
-            ctx.pix_fmt = sys::AV_PIX_FMT_NV12 as _;
-        }
+        let layout = self.lib.layout;
+        layout.context(self.context, &self.settings, false);
         if self.upload {
             let code = (f.av_hwdevice_ctx_create)(
                 &mut self.device,
-                sys::AV_HWDEVICE_TYPE_VAAPI as c_int,
+                layout.vaapi_device(),
                 ptr::null(),
                 ptr::null_mut(),
                 0,
@@ -332,14 +482,7 @@ impl Encoder {
             if self.frames.is_null() {
                 return Err("out of memory".into());
             }
-            {
-                let frames = &mut *((*self.frames).data as *mut AVHWFramesContext);
-                frames.format = sys::AV_PIX_FMT_VAAPI as _;
-                frames.sw_format = sys::AV_PIX_FMT_NV12 as _;
-                frames.width = self.settings.width as c_int;
-                frames.height = self.settings.height as c_int;
-                frames.initial_pool_size = 4;
-            }
+            layout.frames(self.frames, &self.settings);
             let code = (f.av_hwframe_ctx_init)(self.frames);
             if code < 0 {
                 return Err(format!(
@@ -349,9 +492,8 @@ impl Encoder {
                     self.lib.error(code)
                 ));
             }
-            let ctx = &mut *self.context;
-            ctx.pix_fmt = sys::AV_PIX_FMT_VAAPI as _;
-            ctx.hw_frames_ctx = (f.av_buffer_ref)(self.frames);
+            layout.context(self.context, &self.settings, true);
+            layout.context_frames(self.context, (f.av_buffer_ref)(self.frames));
             self.uploaded = (f.av_frame_alloc)();
             if self.uploaded.is_null() {
                 return Err("out of memory".into());
@@ -373,12 +515,7 @@ impl Encoder {
         if self.picture.is_null() || self.packet.is_null() {
             return Err("out of memory".into());
         }
-        {
-            let picture = &mut *self.picture;
-            picture.width = self.settings.width as c_int;
-            picture.height = self.settings.height as c_int;
-            picture.format = sys::AV_PIX_FMT_NV12 as c_int;
-        }
+        layout.picture(self.picture, &self.settings);
         let code = (f.av_frame_get_buffer)(self.picture, 0);
         if code < 0 {
             return Err(self.lib.error(code));
@@ -409,20 +546,14 @@ impl Encoder {
             if code < 0 {
                 return Err(self.lib.error(code));
             }
-            let picture = &mut *self.picture;
+            let layout = self.lib.layout;
             let (w, h) = (self.settings.width, self.settings.height);
-            let y_stride = picture.linesize[0] as usize;
-            let uv_stride = picture.linesize[1] as usize;
-            let y = std::slice::from_raw_parts_mut(picture.data[0], y_stride * h);
-            let uv = std::slice::from_raw_parts_mut(picture.data[1], uv_stride * (h / 2));
+            let ([y, uv], [y_stride, uv_stride]) = layout.planes(self.picture);
+            let y = std::slice::from_raw_parts_mut(y, y_stride * h);
+            let uv = std::slice::from_raw_parts_mut(uv, uv_stride * (h / 2));
             debug_assert!(y_stride >= w && uv_stride >= w);
             fill(y, y_stride, uv, uv_stride);
-            picture.pts = self.pts;
-            picture.pict_type = if keyframe {
-                sys::AV_PICTURE_TYPE_I
-            } else {
-                sys::AV_PICTURE_TYPE_NONE
-            } as _;
+            layout.stamp(self.picture, self.pts, keyframe);
             let sent = if self.uploaded.is_null() {
                 self.picture
             } else {
@@ -435,9 +566,7 @@ impl Encoder {
                 if code < 0 {
                     return Err(format!("upload to the GPU: {}", self.lib.error(code)));
                 }
-                let uploaded = &mut *self.uploaded;
-                uploaded.pts = self.pts;
-                uploaded.pict_type = picture.pict_type;
+                layout.stamp(self.uploaded, self.pts, keyframe);
                 self.uploaded
             };
             self.pts += 1;
@@ -454,11 +583,8 @@ impl Encoder {
                 if code < 0 {
                     return Err(self.lib.error(code));
                 }
-                let packet = &*self.packet;
-                out.extend_from_slice(std::slice::from_raw_parts(
-                    packet.data,
-                    packet.size as usize,
-                ));
+                let (data, size) = self.lib.layout.packet(self.packet);
+                out.extend_from_slice(std::slice::from_raw_parts(data, size));
                 (f.av_packet_unref)(self.packet);
             }
             Ok((!out.is_empty()).then_some(out))
@@ -496,12 +622,21 @@ impl Drop for Encoder {
 mod tests {
     use super::*;
 
-    /// The system's FFmpeg, where the machine running the tests has one of
-    /// the right version (CI installs it); otherwise the tests say so and
-    /// pass.
+    /// Set where the tests must find FFmpeg and libx264 (CI), so that a
+    /// missing one fails them instead of skipping.
+    fn required() -> bool {
+        std::env::var_os("WINDOWCAST_TEST_FFMPEG").is_some()
+    }
+
+    /// The system's FFmpeg, where the machine running the tests has one
+    /// this build takes; otherwise the tests say so and pass.
     fn system() -> Option<Arc<Library>> {
         match load(&Source::System) {
-            Ok(lib) => Some(lib),
+            Ok(lib) => {
+                eprintln!("using {}", lib.describe());
+                Some(lib)
+            }
+            Err(e) if required() => panic!("{e}"),
             Err(e) => {
                 eprintln!("skipped: {e}");
                 None
@@ -544,6 +679,7 @@ mod tests {
         ];
         let mut encoder = match Encoder::open_codec(lib, "libx264", options, false, settings) {
             Ok(encoder) => encoder,
+            Err(e) if required() => panic!("{e}"),
             Err(e) => {
                 eprintln!("skipped: {e}");
                 return;

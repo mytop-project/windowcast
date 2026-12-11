@@ -35,10 +35,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
+      # One layout per FFmpeg release, so the host takes the FFmpeg of any
+      # distribution (ffmpeg/build.rs).
+      - name: Fetch FFmpeg's headers
+        run: echo "WINDOWCAST_FFMPEG_INCLUDES=$(sh packaging/linux/ffmpeg-headers.sh "$RUNNER_TEMP/ffmpeg-headers")" >> "$GITHUB_ENV"
+
       - name: Build workspace
         run: cargo build --workspace --all-targets
 
       - name: Test workspace
+        env:
+          WINDOWCAST_TEST_FFMPEG: 1
         run: cargo test --workspace
 
       # Same-device sessions (droidtop and its own desktop container) must
@@ -197,11 +204,21 @@ jobs:
     steps:
       - name: Install system dependencies
         run: |
-          pacman -Syu --noconfirm --needed base-devel git rust nasm cmake clang libpipewire sway swaylock wayland libxkbcommon xkeyboard-config pulseaudio libpulse moonlight-qt freerdp
+          pacman -Syu --noconfirm --needed base-devel git rust nasm cmake clang libpipewire sway swaylock wayland libxkbcommon xkeyboard-config pulseaudio libpulse moonlight-qt freerdp ffmpeg
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      # Arch's FFmpeg is a newer major than Ubuntu's: the encoder path runs
+      # against it with the layouts the packages are built with.
+      - name: Encode through Arch's FFmpeg
+        env:
+          WINDOWCAST_TEST_FFMPEG: 1
+        run: |
+          WINDOWCAST_FFMPEG_INCLUDES=$(sh packaging/linux/ffmpeg-headers.sh /tmp/ffmpeg-headers)
+          export WINDOWCAST_FFMPEG_INCLUDES
+          cargo test -p windowcast-ffmpeg -- --nocapture
 
       - name: Build the agent's tests
         run: cargo test -p windowcast-agent-linux --no-run

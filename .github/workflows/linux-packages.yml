@@ -66,6 +66,9 @@ jobs:
         with:
           key: linux-packages
 
+      - name: Fetch FFmpeg's headers
+        run: echo "WINDOWCAST_FFMPEG_INCLUDES=$(sh packaging/linux/ffmpeg-headers.sh "$RUNNER_TEMP/ffmpeg-headers")" >> "$GITHUB_ENV"
+
       - name: Build the programs
         run: |
           set -eu
