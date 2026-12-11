@@ -286,7 +286,11 @@ jobs:
             pipewire > /tmp/pipewire.log 2>&1 &
             wireplumber >> /tmp/pipewire.log 2>&1 &
             for i in $(seq 1 100); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep 0.1; done
-            kwin_wayland --virtual --no-lockscreen --no-global-shortcuts \
+            # The packaged binary carries a file capability (CAP_SYS_NICE)
+            # that a container may not grant, which makes exec fail; a copy
+            # has none.
+            cp "$(command -v kwin_wayland)" /tmp/kwin_wayland
+            /tmp/kwin_wayland --virtual --no-lockscreen --no-global-shortcuts \
               --socket wayland-kwin --width 1280 --height 720 > /tmp/kwin.log 2>&1 &
             for i in $(seq 1 200); do [ -S "$XDG_RUNTIME_DIR/wayland-kwin" ] && break; sleep 0.1; done
             export WAYLAND_DISPLAY=wayland-kwin

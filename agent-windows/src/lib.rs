@@ -17,6 +17,7 @@ pub mod clipboard;
 #[cfg(windows)]
 pub mod cursor;
 
+#[cfg(windows)]
 pub mod displays;
 #[cfg(windows)]
 pub mod encoder;
