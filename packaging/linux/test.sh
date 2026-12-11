@@ -59,7 +59,9 @@ done
 # libavutil beside it once that is loaded, as the host loads them.
 ff=$pkg/lib/windowcast/ffmpeg
 if [ -d "$ff" ]; then
-    [ -f "$ff/SOURCE" ] && [ -f "$ff/COPYING.LGPLv2.1" ] || fail "the bundled FFmpeg lacks its source note or licence"
+    for note in SOURCE COPYING.LGPLv2.1; do
+        [ -f "$ff/$note" ] || fail "the bundled FFmpeg lacks its $note"
+    done
     missing=$(LD_LIBRARY_PATH=$ff ldd "$ff"/libavcodec.so.* | grep 'not found' || true)
     [ -z "$missing" ] || fail "the bundled FFmpeg needs libraries this machine lacks: $missing"
 fi
