@@ -170,6 +170,11 @@ fn a_client_streams_from_its_host_over_a_tailnet_address() {
             other => return Err(format!("expected the window list, got {other:?}")),
         }
         session.start_window(WINDOW, &[VideoCodec::H264]).unwrap();
+        // The stream's frames are there once the host says it started.
+        match session.next_event(WAIT) {
+            Some(Event::StreamStarted { codec, .. }) => assert_eq!(codec, Some(VideoCodec::H264)),
+            other => return Err(format!("expected the stream to start, got {other:?}")),
+        }
         let mut check = H264Check::new().unwrap();
         let first = Instant::now();
         for n in 0..60 {
