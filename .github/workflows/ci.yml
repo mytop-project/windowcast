@@ -65,6 +65,15 @@ jobs:
           cargo test -p windowcast-cli-tools --test away --no-run --message-format=json             | jq -r 'select(.profile.test == true and .target.name == "away") | .executable'             > away-test-path
           sudo WINDOWCAST_TEST_NAT=1 "$(cat away-test-path)" --nocapture
 
+      # A session over a tailnet, the way a desktop is reached through
+      # Tailscale: 100.x addresses, an MTU of 1280, a WAN delay and a host
+      # LAN the client cannot reach (cli-tools/tests/tailnet.rs). Root for
+      # the namespaces; netem was loaded for the adaptive step above.
+      - name: Over a tailnet address
+        run: |
+          cargo test -p windowcast-cli-tools --test tailnet --no-run --message-format=json             | jq -r 'select(.profile.test == true and .target.name == "tailnet") | .executable'             > tailnet-test-path
+          sudo WINDOWCAST_TEST_TAILNET=1 "$(cat tailnet-test-path)" --nocapture
+
       # Virtual gamepads through uinput, read back from /dev/input. Root for
       # the device nodes; the module may live in the kernel's extra modules.
       - name: Gamepads through uinput
