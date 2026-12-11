@@ -18,6 +18,8 @@ test = false
 [dependencies]
 windowcast-protocol = { path = "../protocol" }
 windowcast-host = { path = "../host-core" }
+# The GPU encoders, through an FFmpeg loaded at run time.
+windowcast-ffmpeg = { path = "../ffmpeg" }
 windowcast-rdp = { path = "../rdp" }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }

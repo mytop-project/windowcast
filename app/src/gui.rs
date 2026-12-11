@@ -1279,6 +1279,9 @@ fn encoding_ui(
                 }
             });
     });
+    if cfg!(target_os = "linux") {
+        ffmpeg_ui(ui, settings);
+    }
     ui.horizontal(|ui| {
         ui.label("Frame rate");
         ui.add(egui::DragValue::new(&mut settings.fps).range(1..=240));
@@ -1291,6 +1294,47 @@ fn encoding_ui(
             "Offering {}. Encoder, frame rate and bitrate apply to running streams at once; a codec change applies to the next stream.",
             offered.join(", ")
         ))
+        .weak(),
+    );
+}
+
+/// Linux: which FFmpeg the GPU encoders (NVENC, VA-API, AMF) come from.
+fn ffmpeg_ui(ui: &mut egui::Ui, settings: &mut HostSettings) {
+    const NAMED: [(&str, &str); 3] = [
+        ("auto", "The system's, else the bundled one"),
+        ("system", "The system's"),
+        ("bundled", "The one bundled with windowcast"),
+    ];
+    let folder = !NAMED.iter().any(|(name, _)| *name == settings.ffmpeg);
+    ui.horizontal(|ui| {
+        ui.label("FFmpeg");
+        egui::ComboBox::from_id_salt("ffmpeg")
+            .selected_text(
+                NAMED
+                    .iter()
+                    .find(|(name, _)| *name == settings.ffmpeg)
+                    .map_or("A folder of my own", |(_, text)| *text),
+            )
+            .show_ui(ui, |ui| {
+                for (name, text) in NAMED {
+                    ui.selectable_value(&mut settings.ffmpeg, name.to_owned(), text);
+                }
+                if ui.selectable_label(folder, "A folder of my own").clicked() && !folder {
+                    settings.ffmpeg.clear();
+                }
+            });
+        if folder {
+            ui.add(
+                egui::TextEdit::singleline(&mut settings.ffmpeg)
+                    .hint_text("folder with libavcodec and libavutil")
+                    .desired_width(260.0),
+            );
+        }
+    });
+    ui.label(
+        RichText::new(
+            "The GPU encoders come from this FFmpeg. A change takes effect when the host starts again.",
+        )
         .weak(),
     );
 }

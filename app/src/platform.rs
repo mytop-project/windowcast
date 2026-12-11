@@ -43,7 +43,7 @@ mod imp {
         agent.set_options(options(settings)?)
     }
 
-    pub fn encoders() -> Vec<(&'static str, Vec<VideoCodec>)> {
+    pub fn encoders(_: &HostSettings) -> Vec<(&'static str, Vec<VideoCodec>)> {
         EncoderChoice::ALL
             .into_iter()
             .map(|choice| (choice.name(), encoder::available_codecs(choice)))
@@ -86,6 +86,8 @@ mod imp {
             fps: settings.fps.max(1),
             bitrate_1080p: (settings.bitrate_mbps * 1_000_000.0) as u32,
             private_session: settings.private_session,
+            encoder: settings.encoder.clone(),
+            ffmpeg: settings.ffmpeg.clone(),
         }
     }
 
@@ -101,8 +103,22 @@ mod imp {
         Ok(())
     }
 
-    pub fn encoders() -> Vec<(&'static str, Vec<VideoCodec>)> {
-        vec![("auto", vec![VideoCodec::H264])]
+    /// Each encoder option, with H.264 where it opens on this machine
+    /// with the FFmpeg the settings name.
+    pub fn encoders(settings: &HostSettings) -> Vec<(&'static str, Vec<VideoCodec>)> {
+        windowcast_agent_linux::encode::available(&settings.ffmpeg)
+            .into_iter()
+            .map(|(name, works)| {
+                (
+                    name,
+                    if works {
+                        vec![VideoCodec::H264]
+                    } else {
+                        Vec::new()
+                    },
+                )
+            })
+            .collect()
     }
 
     pub fn init() {}
@@ -144,7 +160,7 @@ mod imp {
         match *agent {}
     }
 
-    pub fn encoders() -> Vec<(&'static str, Vec<VideoCodec>)> {
+    pub fn encoders(_: &HostSettings) -> Vec<(&'static str, Vec<VideoCodec>)> {
         Vec::new()
     }
 

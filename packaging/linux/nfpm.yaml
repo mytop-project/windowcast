@@ -44,6 +44,8 @@ overrides:
       - libpam0g
       - libgssapi-krb5-2
     recommends:
+      # FFmpeg for GPU encoding; the packages are built against libavcodec 60.
+      - libavcodec60 | libavcodec-extra60
       - libgl1
       - libegl1
       - libwayland-client0

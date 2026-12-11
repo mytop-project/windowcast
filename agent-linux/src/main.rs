@@ -1,7 +1,8 @@
 //! windowcast Linux/Wayland host agent.
 //!
 //! Usage: `windowcast-agent-linux [--listen ADDR:PORT] [--no-pairing]
-//! [--fps N] [--bitrate BPS_AT_1080P]` (`--listen` defaults to
+//! [--fps N] [--bitrate BPS_AT_1080P] [--encoder auto|nvenc|vaapi|amf|openh264]
+//! [--ffmpeg auto|system|bundled|FOLDER]` (`--listen` defaults to
 //! 0.0.0.0:47100). Runs inside the Wayland session it streams from
 //! (`WAYLAND_DISPLAY`; `SWAYSOCK` for input and the desktop backend).
 
@@ -31,6 +32,8 @@ async fn main() {
                     .parse()
                     .expect("--bitrate needs a number")
             }
+            "--encoder" => options.encoder = value("--encoder"),
+            "--ffmpeg" => options.ffmpeg = value("--ffmpeg"),
             other => panic!("unknown argument {other}"),
         }
     }

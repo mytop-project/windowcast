@@ -60,7 +60,7 @@ windowcast is early. The identity, pairing and protocol pieces are real and test
 
 | | Windows host | Linux host |
 |---|---|---|
-| Stream a window (H.264, H.265, AV1 tracks) | yes, GPU or software encoding | yes, Wayland (sway 1.11 and wlroots 0.19 or later), OpenH264 |
+| Stream a window (H.264, H.265, AV1 tracks) | yes, GPU or software encoding | yes, Wayland (sway 1.11 and wlroots 0.19 or later, KDE Plasma), GPU through FFmpeg (NVENC, VA-API, AMF) or OpenH264 |
 | Window sound | yes | yes |
 | Input and clipboard | yes | pointer and keys under sway |
 | Gamepads (up to four, as Xbox 360 pads) | through ViGEmBus | through uinput |

@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use windowcast_host::quality::Quality;
-use windowcast_host::video::{self, OpenH264, Pacer};
+use windowcast_host::video::{self, Pacer};
+
+use crate::encode::{self, Engine, Rate};
 use windowcast_host::{EncodedFrame, FrameSource, WindowSource};
 use windowcast_protocol::{
     BackendKind, HostState, InputEvent, PrivateSession, VideoCodec, WindowId, WindowInfo,
@@ -30,6 +32,13 @@ pub struct Options {
     /// Offer clients a private session (docs/BACKENDS.md, "A private
     /// session"); off unless the host's owner turns it on.
     pub private_session: bool,
+    /// The encoder: `auto` (the first GPU encoder that opens, else
+    /// OpenH264), `nvenc`, `vaapi`, `amf` or `openh264` (`encode::ENCODERS`).
+    pub encoder: String,
+    /// Which FFmpeg the GPU encoders come from: `auto` (the system's, then
+    /// the bundled one), `system`, `bundled`, or a folder with the
+    /// libraries.
+    pub ffmpeg: String,
 }
 
 impl Default for Options {
@@ -38,6 +47,8 @@ impl Default for Options {
             fps: 30,
             bitrate_1080p: 8_000_000,
             private_session: false,
+            encoder: "auto".into(),
+            ffmpeg: "auto".into(),
         }
     }
 }
@@ -461,7 +472,9 @@ pub(crate) struct WindowStream {
     capture: Box<dyn Grabber>,
     grant_alive: Option<Arc<AtomicBool>>,
     options: Options,
-    encoder: Option<OpenH264>,
+    encoder: Option<Engine>,
+    /// What the encoder is, for the host's status.
+    description: String,
     size: (usize, usize),
     pacer: Pacer,
     last_sent: Instant,
@@ -480,6 +493,7 @@ impl WindowStream {
             grant_alive: None,
             options: options.clone(),
             encoder: None,
+            description: "not started".into(),
             size: (0, 0),
             pacer: Pacer::new(),
             last_sent: Instant::now(),
@@ -517,7 +531,7 @@ fn bitrate(options: &Options, quality: &Quality, size: (usize, usize)) -> u32 {
 
 impl FrameSource for WindowStream {
     fn describe(&self) -> String {
-        "OpenH264 (software)".into()
+        self.description.clone()
     }
 
     fn frame_rate(&self) -> u32 {
@@ -563,14 +577,21 @@ impl FrameSource for WindowStream {
             );
             let mut announce = None;
             if size != self.size || self.encoder.is_none() {
-                match OpenH264::new(rate.0, rate.1) {
-                    Ok(encoder) => self.encoder = Some(encoder),
+                let wanted = Rate {
+                    bitrate: rate.0,
+                    fps: rate.1,
+                };
+                match encode::open(&self.options.encoder, &self.options.ffmpeg, size, wanted) {
+                    Ok((encoder, description)) => {
+                        println!("streaming {}x{} with {description}", size.0, size.1);
+                        self.encoder = Some(encoder);
+                        self.description = description;
+                    }
                     Err(e) => {
                         eprintln!("encoder: {e}");
                         return None;
                     }
                 }
-                println!("streaming {}x{} with OpenH264", size.0, size.1);
                 self.size = size;
                 self.rate = rate;
                 announce = Some((size.0 as u32, size.1 as u32));
@@ -578,8 +599,16 @@ impl FrameSource for WindowStream {
             }
             let encoder = self.encoder.as_mut().expect("encoder");
             if rate != self.rate {
-                if let Err(e) = encoder.set_rate(rate.0, rate.1) {
-                    eprintln!("{e}");
+                let wanted = Rate {
+                    bitrate: rate.0,
+                    fps: rate.1,
+                };
+                match encoder.set_rate(&self.options.ffmpeg, size, wanted) {
+                    Ok(reopened) => keyframe |= reopened,
+                    Err(e) => {
+                        eprintln!("encoder: {e}");
+                        return None;
+                    }
                 }
                 self.rate = rate;
             }
@@ -589,10 +618,7 @@ impl FrameSource for WindowStream {
             } else {
                 video::scale_bgra(&picture, size, &mut self.scaled)
             };
-            let encoded = encoder.encode(size.0, size.1, keyframe, |i420| {
-                video::to_i420(&picture, i420);
-                Ok(())
-            });
+            let encoded = encoder.encode(&picture, keyframe);
             match encoded {
                 Ok(Some(data)) => {
                     let duration = self.last_sent.elapsed();

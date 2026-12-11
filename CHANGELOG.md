@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The Linux host encodes on the GPU through FFmpeg: NVENC (`h264_nvenc`), VA-API (`h264_vaapi`, Intel and AMD) and AMF (`h264_amf`), with the same low-latency settings as the Windows encoders. FFmpeg is loaded when the host starts, not linked, so a computer without it still streams with OpenH264. `--encoder auto|nvenc|vaapi|amf|openh264` picks one; `auto` takes the first that opens and falls back to OpenH264, and the host prints which one it streams with.
+- The user picks which FFmpeg the GPU encoders come from: `--ffmpeg auto|system|bundled|<folder>`, and the same choice in the app's sharing settings on Linux. `auto` takes the system's, else one shipped beside windowcast (`ffmpeg/` next to the binary, or `lib/windowcast/ffmpeg`). Only an FFmpeg with the same major libavcodec and libavutil versions as the build is used; another is refused with both versions named.
+- New crate `windowcast-ffmpeg`. It builds its FFmpeg support when libavcodec's headers are found (pkg-config, or `WINDOWCAST_FFMPEG_INCLUDE`), and without them builds with no GPU encoders.
+
 ## [0.40.0] - 2026-12-11
 
 ### Added

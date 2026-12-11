@@ -12,6 +12,7 @@
 pub mod audio;
 pub mod capture;
 pub mod display;
+pub mod encode;
 pub mod gamepad;
 pub mod input;
 mod kde;
