@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GrantedWindowSource` takes remote input for its window while the Mytop compositor grants control through `mytop-window-control-v1` (agent-linux/protocols), a grant separate from capture that the person at the computer gives and takes back. The viewer's input-blocked report follows the grant as it changes. Pointer, wheel, keys, typed text (US layout) and touch as a left button reach that window only.
 - `WindowSource::allows_compatibility` says whether a window may enter compatibility mode; by default, whenever remote input is allowed. Compositor grants never allow it.
 
+### Fixed
+- The Android library's host bridge (`libwindowcast_host_jni.so`) names `libwindowcast_host_android.so` by name instead of by a path on the build machine, so Android can load it. The host library now has its own SONAME, as the client library already did, and CI checks both bridges.
+
 ## [0.40.0] - 2026-12-11
 
 ### Added

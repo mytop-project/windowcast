@@ -54,17 +54,27 @@ jobs:
 
       # Android loads the bridge's dependencies by name; a path from this
       # machine in its NEEDED entries is a library that never loads.
-      - name: The JNI bridge needs the client library by name
+      - name: The JNI bridges need their Rust libraries by name
         run: |
           set -eu
           readelf=$(ls "$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)
-          found=$(find android -path '*/build/*' -name libwindowcast_jni.so)
-          [ -n "$found" ]
-          for so in $found; do
-            needed=$("$readelf" -d "$so" | grep NEEDED)
-            echo "$so: $needed"
-            if echo "$needed" | grep -q '/'; then echo "a path in NEEDED"; exit 1; fi
-            echo "$needed" | grep -q '\[libwindowcast_client.so\]'
+          # Each bridge, and the Rust library it must name.
+          for pair in libwindowcast_jni.so:libwindowcast_client.so libwindowcast_host_jni.so:libwindowcast_host_android.so; do
+            bridge=${pair%%:*}
+            library=${pair#*:}
+            found=$(find android -path '*/build/*' -name "$bridge")
+            [ -n "$found" ]
+            for so in $found; do
+              needed=$("$readelf" -d "$so" | grep NEEDED)
+              echo "$so: $needed"
+              if echo "$needed" | grep -q '/'; then echo "a path in NEEDED"; exit 1; fi
+              echo "$needed" | grep -qF "[$library]"
+            done
+          done
+          # A Rust library without its own name makes whatever links it record a path.
+          for so in $(find android/windowcast/src/main/jniLibs -name 'libwindowcast_*.so'); do
+            name=$(basename "$so")
+            "$readelf" -d "$so" | grep SONAME | grep -qF "[$name]" || { echo "$so has no SONAME $name"; exit 1; }
           done
 
       - name: Upload
