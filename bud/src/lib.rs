@@ -3,7 +3,7 @@
 //! identity and standard crypto and none of Parsec's keys, servers or accounts
 //! (mytop-project/tracker#441, docs/research/parsec.md).
 //!
-//! This crate is the packet layer only, with no sockets and no clock:
+//! The packet layer operates independently of sockets and clocks:
 //!
 //! - [`header`]: the 24-byte header on every datagram.
 //! - [`fragment`]: cutting a frame into datagrams and reassembling it.
@@ -17,8 +17,9 @@
 //! - [`handshake`]: Noise `IK` between two pinned identities, giving a
 //!   [`Session`] with a [`Sealer`] and an [`Opener`].
 //!
-//! Reliable channels, congestion control, pacing and
-//! presentation sit above it and are not here yet. Neither is rekeying: a
+//! The UDP runner carries media over a connected socket after its caller
+//! establishes a session. Reliable channels, congestion control, and
+//! presentation sit above it. So does rekeying: a
 //! [`Sealer`] stops after 2^64 - 1 packets and a new handshake starts a fresh
 //! session.
 
@@ -29,6 +30,7 @@ pub mod packet;
 pub mod parity;
 pub mod recovery;
 pub mod replay;
+pub mod udp;
 
 pub use fragment::{
     fragment, fragment_with_parity, FragmentError, Frame, ReassembleError, Reassembler,
