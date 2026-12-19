@@ -1,0 +1,82 @@
+<div id="wc-first-pass">
+  <style>
+    #wc-first-pass .screen { display: grid; gap: calc(var(--font-size-base) * .7); }
+    #wc-first-pass .screen[hidden], #wc-first-pass [hidden] { display: none; }
+    #wc-first-pass .workspace { margin-top: var(--font-size-base); }
+    #wc-first-pass .machine { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--font-size-base); padding-block: calc(var(--font-size-base) * .6); }
+    #wc-first-pass .sub { color: var(--muted-foreground); }
+    #wc-first-pass .viewer { min-height: 11rem; display: grid; place-items: center; text-align: center; padding: var(--font-size-base); background: var(--muted); color: var(--muted-foreground); }
+  </style>
+  <div class="viz-row"><h2>Windowcast</h2><span class="viz-badge">Example session</span></div>
+  <div class="nav nav-pills" role="tablist" aria-label="Windowcast">
+    <button type="button" class="nav-link active" id="wc-favorites-tab" role="tab" aria-selected="true" aria-controls="wc-favorites">Favorites</button>
+    <button type="button" class="nav-link" id="wc-machines-tab" role="tab" aria-selected="false" aria-controls="wc-machines">Machines</button>
+    <button type="button" class="nav-link" id="wc-apps-tab" role="tab" aria-selected="false" aria-controls="wc-apps">Apps</button>
+    <button type="button" class="nav-link" id="wc-sessions-tab" role="tab" aria-selected="false" aria-controls="wc-sessions">Sessions</button>
+  </div>
+  <div class="workspace">
+    <section class="screen" id="wc-favorites" role="tabpanel" aria-labelledby="wc-favorites-tab">
+      <div class="machine"><div><strong>Gaming host</strong><p class="sub">Saved machine</p></div><button class="btn btn-primary" type="button" data-page="wc-machines-tab">Connect</button></div>
+    </section>
+    <section class="screen" id="wc-machines" role="tabpanel" aria-labelledby="wc-machines-tab" hidden>
+      <div class="machine"><div><strong>Gaming host</strong><p class="sub">Saved machine</p></div><div class="viz-row"><button type="button" class="btn btn-primary" data-action="open">Open Desktop</button><button type="button" class="btn" data-page="wc-apps-tab">Browse Windows</button></div></div>
+      <details><summary>Desktop options</summary><p>Protocol preference · Auto</p><p>Playback audio · On</p></details>
+    </section>
+    <section class="screen" id="wc-apps" role="tabpanel" aria-labelledby="wc-apps-tab" hidden>
+      <div><strong>Published apps</strong><p class="sub">App catalogs are unavailable in this build.</p></div>
+      <hr>
+      <div><strong>Host windows</strong><p class="sub">Connect to a Windowcast host to see its open windows.</p></div>
+    </section>
+    <section class="screen" id="wc-sessions" role="tabpanel" aria-labelledby="wc-sessions-tab" hidden>
+      <div class="machine">
+        <div><strong>Gaming host · Desktop</strong><p class="sub" id="wc-state" aria-live="polite">Viewing only</p></div>
+        <div class="viz-row">
+          <button type="button" class="btn" data-action="control" id="wc-control">Enable control</button>
+          <button type="button" class="btn" data-action="mute" id="wc-mute">Mute</button>
+          <button type="button" class="btn" data-action="fullscreen" id="wc-fullscreen">Fullscreen</button>
+          <button type="button" class="btn" data-action="drop" id="wc-drop">Simulate connection loss</button>
+          <button type="button" class="btn btn-primary" data-action="reconnect" id="wc-reconnect" hidden>Reconnect</button>
+        </div>
+      </div>
+      <div class="viewer" id="wc-picture">Remote picture</div>
+      <details><summary>Details</summary><p>GameStream · H.264</p><p>Auto selected a paired endpoint that offers Desktop.</p></details>
+    </section>
+  </div>
+  <script>
+    (() => {
+      const root = document.getElementById('wc-first-pass');
+      const get = (id) => root.querySelector('#' + id);
+      let phase = 'live', control = false, muted = false, fullscreen = false;
+      const render = () => {
+        const live = phase === 'live';
+        get('wc-state').textContent = live ? (control ? 'Control on' : 'Viewing only') : phase === 'lost' ? 'Disconnected' : 'Reconnecting…';
+        get('wc-picture').textContent = live ? 'Remote picture' : phase === 'lost' ? 'Connection lost. Reconnect to the same desktop.' : 'Opening the same desktop. Control stays off until you enable it.';
+        get('wc-control').hidden = !live;
+        get('wc-control').textContent = control ? 'Release input' : 'Enable control';
+        get('wc-mute').hidden = !live;
+        get('wc-mute').textContent = muted ? 'Unmute' : 'Mute';
+        get('wc-drop').hidden = !live;
+        get('wc-fullscreen').textContent = fullscreen ? 'Exit fullscreen' : 'Fullscreen';
+        get('wc-picture').style.minHeight = fullscreen ? '18rem' : '';
+        get('wc-reconnect').hidden = phase !== 'lost';
+      };
+      root.addEventListener('click', (event) => {
+        const button = event.target.closest('button');
+        if (!button) return;
+        if (button.dataset.page) get(button.dataset.page).click();
+        switch (button.dataset.action) {
+          case 'open': get('wc-sessions-tab').click(); break;
+          case 'control': control = !control; break;
+          case 'mute': muted = !muted; break;
+          case 'fullscreen': fullscreen = !fullscreen; break;
+          case 'drop': control = false; phase = 'lost'; break;
+          case 'reconnect':
+            phase = 'connecting';
+            setTimeout(() => { phase = 'live'; render(); }, 750);
+            break;
+        }
+        render();
+      });
+    })();
+  </script>
+</div>
