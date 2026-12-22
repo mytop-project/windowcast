@@ -1,0 +1,30 @@
+pkgname=windowcast-viewer
+pkgver=0.40.1
+pkgrel=0
+pkgdesc="Windowcast outbound Wayland window viewer"
+url="https://github.com/mytop-project/windowcast"
+arch="aarch64 x86_64"
+license="GPL-3.0-only"
+makedepends="cargo clang-dev cmake linux-headers linux-pam-dev nasm opus-dev
+    pipewire-dev pulseaudio-dev wayland-dev libxkbcommon-dev openssl-dev"
+source="windowcast-$pkgver.tar.gz"
+builddir="$srcdir/windowcast-$pkgver"
+options="net"
+
+build() {
+    export CARGO_PROFILE_RELEASE_DEBUG=0
+    cargo build --locked --release --no-default-features \
+        -p windowcast-app --bin windowcast-app \
+        -p windowcast-cli-tools --bin windowcast-testhost
+}
+
+check() {
+    cargo test --locked --release --no-default-features -p windowcast-app --bin windowcast-app
+    install -Dm755 target/release/windowcast-testhost "$startdir/fixture/windowcast-testhost"
+}
+
+package() {
+    install -Dm755 target/release/windowcast-app "$pkgdir/usr/libexec/windowcast/windowcast-app"
+    install -Dm755 packaging/alpine/windowcast-viewer "$pkgdir/usr/bin/windowcast-viewer"
+    install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+}

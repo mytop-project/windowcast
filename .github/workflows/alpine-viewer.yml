@@ -1,0 +1,37 @@
+name: Alpine Edge viewer
+on:
+  workflow_dispatch:
+  push:
+    branches: ["candidate/alpine-viewer-*", "ci/alpine-viewer-*", develop]
+permissions:
+  contents: read
+jobs:
+  apk:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Package locked source on native Alpine
+        run: |
+          version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          mkdir out fixture
+          git archive --prefix="windowcast-$version/" -o "windowcast-$version.tar.gz" HEAD
+          docker run --rm -v "$PWD:/source:ro" -v "$PWD/out:/out" -v "$PWD/fixture:/fixture" \
+            alpine:edge sh /source/packaging/alpine/build.sh
+      - name: Install and resume in a fresh container
+        run: |
+          docker run --rm -v "$PWD:/source:ro" -v "$PWD/out:/out" -v "$PWD/fixture:/fixture:ro" \
+            -e REV="$GITHUB_SHA" -e ARCH="${{ matrix.arch }}" alpine:edge sh /source/packaging/alpine/smoke.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windowcast-viewer-edge-${{ matrix.arch }}-${{ github.sha }}
+          path: out/
+          if-no-files-found: error

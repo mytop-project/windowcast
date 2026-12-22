@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
+    echo 'usage: windowcast-viewer HOST:PORT APP_OR_TITLE' >&2
+    exit 2
+fi
+exec /usr/libexec/windowcast/windowcast-app --connect "$1" --stream "$2"
