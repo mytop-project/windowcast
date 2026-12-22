@@ -7,7 +7,10 @@ addgroup builder abuild
 mkdir -p /home/builder/local/windowcast-viewer
 cd /home/builder/local/windowcast-viewer
 cp /source/packaging/alpine/APKBUILD .
-. ./APKBUILD
+# Only abuild sets srcdir and the other recipe variables. Read the
+# literal version here without executing the recipe as root.
+pkgver=$(sed -n 's/^pkgver=\([0-9][0-9.]*\)$/\1/p' APKBUILD)
+: "${pkgver:?expected a numeric pkgver in APKBUILD}"
 cp "/source/windowcast-$pkgver.tar.gz" .
 chown -R builder:builder /home/builder/local
 su builder -c 'abuild-keygen -an && abuild checksum && abuild'
