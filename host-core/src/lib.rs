@@ -9,6 +9,7 @@
 //! clients, account sign-in and the devices registered by it
 //! (docs/ACCOUNTS.md), who is connected and what each stream is doing.
 
+mod admission;
 pub mod audio;
 pub mod chat;
 pub mod command;
@@ -26,6 +27,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub use admission::StreamGrant;
+use admission::{Admission, AdmissionLease};
 use bytes::Bytes;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -429,7 +432,7 @@ pub struct HostControl {
     trust: Mutex<TrustStore>,
     trust_path: PathBuf,
     pairing: Arc<Pairing>,
-    clients: std::sync::Mutex<HashMap<u64, ClientStatus>>,
+    admission: std::sync::Mutex<Admission>,
     streams: std::sync::Mutex<HashMap<u64, StreamStatus>>,
     commands: command::StatusMap,
     command_authorizer: std::sync::RwLock<Arc<dyn command::CommandAuthorizer>>,
@@ -556,7 +559,7 @@ impl HostControl {
             trust: Mutex::new(trust),
             trust_path,
             pairing: Pairing::new(config.pairing),
-            clients: Default::default(),
+            admission: Default::default(),
             streams: Default::default(),
             commands: Default::default(),
             command_authorizer: std::sync::RwLock::new(Arc::new(command::PairedDevices)),
@@ -636,8 +639,12 @@ impl HostControl {
     /// What policy lets the device `peer` do on this host, with the
     /// application's own limit for that device ([`Self::limit_device`]).
     pub fn decision(&self, peer: &PeerId) -> Decision {
+        self.decision_for(peer, self.account_of(peer).as_ref())
+    }
+
+    fn decision_for(&self, peer: &PeerId, account: Option<&Account>) -> Decision {
         let decided = match self.accounts() {
-            Some(accounts) => accounts.decide(self.account_of(peer).as_ref()),
+            Some(accounts) => accounts.decide(account),
             None => windowcast_accounts::Policy::default().decide(None, ""),
         };
         let limit = self
@@ -665,6 +672,25 @@ impl HostControl {
         }
     }
 
+    /// Set the embedding application's *streaming* grants, independently of device
+    /// pairing and account permissions. `None` preserves standalone behavior;
+    /// `Some(empty)` admits nobody. Apply the initial map before starting a listener.
+    /// Replacing/removing a grant disconnects that device's existing sessions.
+    /// The grants are in memory for this host instance only and never modify shared
+    /// trust. Restricted sessions offer native window streaming and its input/audio,
+    /// not command channels, clipboard, microphone or compatibility handoffs.
+    pub fn set_stream_grants(&self, grants: Option<HashMap<PeerId, StreamGrant>>) {
+        self.admission.lock().expect("admission").set_grants(grants);
+    }
+
+    fn admits_stream_peer(&self, peer: &PeerId) -> bool {
+        self.admission
+            .lock()
+            .expect("admission")
+            .scope(peer)
+            .is_some()
+    }
+
     /// The devices that may resume: pinned by PIN pairing, or registered
     /// to an account that still exists while sign-in is on; either way
     /// admitted by the host's policy.
@@ -680,14 +706,17 @@ impl HostControl {
             None => Vec::new(),
         };
         for peer in pinned {
-            if self.decision(&peer).allow {
+            if self.admits_stream_peer(&peer) && self.decision(&peer).allow {
                 admitted.pin(peer);
             }
         }
         // A registration whose account is gone (a revoked local account)
         // lets nothing in.
         for peer in registered {
-            if self.account_of(&peer).is_some() && self.decision(&peer).allow {
+            if self.admits_stream_peer(&peer)
+                && self.account_of(&peer).is_some()
+                && self.decision(&peer).allow
+            {
                 admitted.pin(peer);
             }
         }
@@ -781,12 +810,7 @@ impl HostControl {
 
     /// The clients connected now.
     pub fn clients(&self) -> Vec<ClientStatus> {
-        self.clients
-            .lock()
-            .expect("clients")
-            .values()
-            .cloned()
-            .collect()
+        self.admission.lock().expect("admission").clients()
     }
 
     /// The streams live now.
@@ -888,13 +912,13 @@ impl HostControl {
 
 /// Removes a status entry when its session or stream ends, however it ends.
 struct Listed<'a> {
-    map: &'a std::sync::Mutex<HashMap<u64, ClientStatus>>,
+    map: &'a std::sync::Mutex<Admission>,
     serial: u64,
 }
 
 impl Drop for Listed<'_> {
     fn drop(&mut self) {
-        self.map.lock().expect("clients").remove(&self.serial);
+        self.map.lock().expect("admission").remove(self.serial);
     }
 }
 
@@ -1119,7 +1143,7 @@ impl Drop for Stream {
 /// What ends with a session, in the order it lets go.
 struct Guards<'a> {
     _listed: Listed<'a>,
-    _tasks: [AbortOnDrop; 5],
+    _tasks: Vec<AbortOnDrop>,
     _compat: CompatSession,
     _cursor: StopFlag,
 }
@@ -1135,6 +1159,8 @@ struct Serving<'a> {
     /// This session's number in the host's client list.
     serial: u64,
     decision: Decision,
+    grant: Option<StreamGrant>,
+    revoked: tokio::sync::watch::Receiver<bool>,
     channels: command::Channels,
     streams: std::collections::HashMap<WindowId, WindowStreams>,
     /// The window the client's input is going to.
@@ -1187,6 +1213,45 @@ impl<'a> Serving<'a> {
         .await?;
 
         let peer = established.peer;
+        let session = Arc::new(established.session);
+        // The handshake's trust snapshot may be older than an application's
+        // consent change. Register the authenticated identity atomically against
+        // the current grant *before* pairing/registration side effects or tasks.
+        let account = established
+            .account
+            .clone()
+            .or_else(|| control.account_of(&peer));
+        let decision = control.decision_for(&peer, account.as_ref());
+        let serial = control.next_serial();
+        let lease = if decision.allow {
+            control.admission.lock().expect("admission").register(
+                serial,
+                ClientStatus {
+                    peer,
+                    address,
+                    since: Instant::now(),
+                    account: account.clone(),
+                },
+            )
+        } else {
+            None
+        };
+        let Some(AdmissionLease {
+            grant,
+            revoked,
+            input_revoked,
+        }) = lease
+        else {
+            let _ = session.close().await;
+            return Err(TransportError::Rejected(
+                "stream access is not allowed".into(),
+            ));
+        };
+        let listed_guard = Listed {
+            map: &control.admission,
+            serial,
+        };
+
         if established.paired {
             control.pairing.paired().await;
             host.pin_client(peer).await;
@@ -1212,36 +1277,23 @@ impl<'a> Serving<'a> {
         } else {
             println!("{peer} connected");
         }
-        // A sign-in that registers nothing (registration_days 0) still
-        // acts for its account on this connection.
-        let account = established.account.or_else(|| control.account_of(&peer));
-        let decision = match control.accounts() {
-            Some(accounts) => accounts.decide(account.as_ref()),
-            None => control.decision(&peer),
+        if *revoked.borrow() {
+            let _ = session.close().await;
+            return Err(TransportError::Closed);
+        }
+        // Sign-ins without registration still act for this connection's account.
+        let authorizer: Arc<dyn command::CommandAuthorizer> = if grant.is_some() {
+            Arc::new(command::NoCommands)
+        } else {
+            control.session_authorizer()
         };
-        let serial = control.next_serial();
-        control.clients.lock().expect("clients").insert(
-            serial,
-            ClientStatus {
-                peer,
-                address,
-                since: Instant::now(),
-                account: account.clone(),
-            },
-        );
-        let listed_guard = Listed {
-            map: &control.clients,
-            serial,
-        };
-
-        let session = Arc::new(established.session);
         let channels = command::Channels::new(
             Arc::clone(&session),
             command::Principal {
                 peer,
                 account: account.clone(),
             },
-            control.session_authorizer(),
+            authorizer,
             control.remote_apps.read().expect("remote apps").clone(),
             Arc::clone(&control.commands),
             Arc::clone(&control.command_serial),
@@ -1251,18 +1303,20 @@ impl<'a> Serving<'a> {
             },
         );
         let streams = std::collections::HashMap::<WindowId, WindowStreams>::new();
-        let input = SessionInput::new(Arc::clone(&host.source));
+        let input = SessionInput::with_revocation(Arc::clone(&host.source), input_revoked);
         let clipboard = Arc::new(std::sync::Mutex::new(None::<String>));
-        let clipboard_task = tokio::spawn(share_clipboard(
-            Arc::clone(&host.source),
-            Arc::clone(&session),
-            Arc::clone(&clipboard),
-        ));
-        let clipboard_guard = AbortOnDrop(clipboard_task);
-        let microphone_guard = AbortOnDrop(tokio::spawn(receive_microphone(
-            Arc::clone(&session),
-            Arc::clone(&host.source),
-        )));
+        let mut tasks = Vec::new();
+        if grant.is_none() {
+            tasks.push(AbortOnDrop(tokio::spawn(share_clipboard(
+                Arc::clone(&host.source),
+                Arc::clone(&session),
+                Arc::clone(&clipboard),
+            ))));
+            tasks.push(AbortOnDrop(tokio::spawn(receive_microphone(
+                Arc::clone(&session),
+                Arc::clone(&host.source),
+            ))));
+        }
         let rtt = Arc::new(RoundTrip::default());
         let ping_guard = AbortOnDrop(tokio::spawn(ping(Arc::clone(&session), Arc::clone(&rtt))));
         // The window list as last sent; `None` until the client asks for it.
@@ -1271,6 +1325,7 @@ impl<'a> Serving<'a> {
             Arc::clone(&host.source),
             Arc::clone(&session),
             decision.clone(),
+            grant.clone(),
             Arc::clone(&listed),
         )));
         let host_state_guard = AbortOnDrop(tokio::spawn(push_host_state(
@@ -1297,9 +1352,15 @@ impl<'a> Serving<'a> {
             Arc::clone(&streamed),
         );
         if let Some(discovery_id) = control.discovery_id.clone() {
-            session
-                .send_control(&ControlMessage::Rendezvous { discovery_id })
-                .await?;
+            let message = ControlMessage::Rendezvous { discovery_id };
+            tokio::select! {
+                biased;
+                () = stopped(revoked.clone()) => {
+                    let _ = session.close().await;
+                    return Err(TransportError::Closed);
+                }
+                result = session.send_control(&message) => result?,
+            }
         }
         Ok(Serving {
             host,
@@ -1307,6 +1368,8 @@ impl<'a> Serving<'a> {
             peer,
             serial,
             decision,
+            grant,
+            revoked,
             channels,
             streams,
             focus: None,
@@ -1318,13 +1381,10 @@ impl<'a> Serving<'a> {
             rtt,
             _guards: Guards {
                 _listed: listed_guard,
-                _tasks: [
-                    clipboard_guard,
-                    microphone_guard,
-                    ping_guard,
-                    windows_guard,
-                    host_state_guard,
-                ],
+                _tasks: {
+                    tasks.extend([ping_guard, windows_guard, host_state_guard]);
+                    tasks
+                },
                 _compat: compat_guard,
                 _cursor: cursor_guard,
             },
@@ -1335,7 +1395,8 @@ impl<'a> Serving<'a> {
         match message {
             ControlMessage::Input(_) if self.decision.input == Some(false) => {}
             ControlMessage::Input(event) => self.input(event),
-            ControlMessage::Clipboard(_) if !self.host.source.accepts_remote_input() => {}
+            ControlMessage::Clipboard(_)
+                if self.grant.is_some() || !self.host.source.accepts_remote_input() => {}
             ControlMessage::Clipboard(text) => {
                 *self.clipboard.lock().expect("clipboard") = Some(text.clone());
                 let source = Arc::clone(&self.host.source);
@@ -1380,17 +1441,28 @@ impl<'a> Serving<'a> {
             ControlMessage::SshCertificateRequest { public_key } => {
                 let control = Arc::clone(&self.host.control);
                 let peer = self.peer;
-                let issued = tokio::task::spawn_blocking(move || {
-                    control.ssh_certificate(&peer, &public_key)
-                })
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
+                let issued = if self.grant.is_some() {
+                    Err("this streaming grant does not allow SSH certificates".into())
+                } else {
+                    tokio::task::spawn_blocking(move || control.ssh_certificate(&peer, &public_key))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                };
                 self.session
                     .send_control(&ControlMessage::SshCertificateResponse(issued))
                     .await?;
             }
             ControlMessage::PrivateSessionRequest { start, password } => {
-                self.private_session(start, password).await?
+                if self.grant.is_some() {
+                    self.session
+                        .send_control(&ControlMessage::PrivateSessionRefused {
+                            reason: "this streaming grant does not allow private sessions".into(),
+                            password_needed: false,
+                        })
+                        .await?;
+                } else {
+                    self.private_session(start, password).await?
+                }
             }
             ControlMessage::Command(message) => self.channels.handle(message).await?,
             ControlMessage::Ping => self.session.send_control(&ControlMessage::Pong).await?,
@@ -1436,7 +1508,7 @@ impl<'a> Serving<'a> {
     }
 
     async fn list_windows(&mut self) -> Result<(), TransportError> {
-        let windows = allowed_windows(&self.host.source, &self.decision).await;
+        let windows = allowed_windows(&self.host.source, &self.decision, self.grant.as_ref()).await;
         // Held while sending, so a push cannot overtake it.
         let mut last = self.listed.lock().await;
         self.session
@@ -1459,9 +1531,17 @@ impl<'a> Serving<'a> {
         let running = self.streams.get(&window).is_some_and(|w| {
             w.carriers.contains_key(&generation) || w.carriers.values().any(|(k, _)| *k == kind)
         });
-        let allowed = host.window_allowed(&self.decision, window).await;
+        let allowed = host
+            .window_allowed(&self.decision, self.grant.as_ref(), window)
+            .await;
         let started = if !allowed {
             Err("not allowed for this account".to_owned())
+        } else if self
+            .grant
+            .as_ref()
+            .is_some_and(|grant| !grant.permits_backend(kind))
+        {
+            Err("this streaming grant does not allow that backend".into())
         } else if running {
             Err(format!("this window is already carried by {kind:?}"))
         } else {
@@ -1510,7 +1590,9 @@ impl<'a> Serving<'a> {
             endpoints: Vec::new(),
             refused: Some(reason.to_owned()),
         };
-        let answer = if !on {
+        let answer = if self.grant.is_some() {
+            refused("this streaming grant does not allow compatibility mode")
+        } else if !on {
             control
                 .compat
                 .turn_off(window, compat::Owner::Session(serial));
@@ -1657,34 +1739,48 @@ impl Host {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
         let mut serving = Serving::open(self, stream, address, session, pairing).await?;
-        loop {
-            let message = match &self.stop {
-                Some(stop) => tokio::select! {
-                    message = serving.session.recv_control() => message?,
-                    () = stopped(stop.clone()) => {
-                        println!("sharing stopped: closing the session");
-                        let _ = serving.session.close().await;
-                        return Ok(());
-                    }
-                },
-                None => serving.session.recv_control().await?,
-            };
-            serving.handle(message).await?;
-        }
+        let session = Arc::clone(&serving.session);
+        let revoked = serving.revoked.clone();
+        let stop = self.stop.clone();
+        // Revoke even if a client is idle or a handler is waiting on I/O.
+        // Drop Serving first: it cancels queued input, carriers and helper tasks.
+        let result = tokio::select! {
+            biased;
+            () = stopped(revoked) => Ok(()),
+            () = async {
+                match stop {
+                    Some(stop) => stopped(stop).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => Ok(()),
+            result = async {
+                loop {
+                    let message = serving.session.recv_control().await?;
+                    serving.handle(message).await?;
+                }
+            } => result,
+        };
+        drop(serving);
+        let _ = session.close().await;
+        result
     }
 
     /// Whether policy lets this session stream `window`.
-    async fn window_allowed(&self, decision: &Decision, window: WindowId) -> bool {
-        // No limit at all, neither the policy's nor the application's for this device.
-        if decision.windows.is_empty() && decision.device_windows.is_empty() {
+    async fn window_allowed(
+        &self,
+        decision: &Decision,
+        grant: Option<&StreamGrant>,
+        window: WindowId,
+    ) -> bool {
+        // With a grant, always require a real listed window (including its
+        // kind); an invented ID must not bypass the desktop restriction.
+        if grant.is_none() && decision.windows.is_empty() && decision.device_windows.is_empty() {
             return true;
         }
-        let source = Arc::clone(&self.source);
-        tokio::task::spawn_blocking(move || source.list_windows())
+        allowed_windows(&self.source, decision, grant)
             .await
-            .unwrap_or_default()
             .iter()
-            .any(|w| w.id == window && decision.window_allowed(&w.app_id, &w.title))
+            .any(|w| w.id == window)
     }
 
     async fn pin_client(&self, peer: PeerId) {
@@ -1886,8 +1982,7 @@ struct SessionInput {
 }
 
 impl SessionInput {
-    fn new(source: Arc<dyn WindowSource>) -> Self {
-        let revoked = Arc::new(AtomicBool::new(false));
+    fn with_revocation(source: Arc<dyn WindowSource>, revoked: Arc<AtomicBool>) -> Self {
         let (sender, _) = spawn_input_worker(source, Some(Arc::clone(&revoked)));
         Self { sender, revoked }
     }
@@ -2203,12 +2298,19 @@ fn cursor_over(
 const WINDOWS_POLL: Duration = Duration::from_millis(400);
 
 /// The host's windows this session's policy lets it see.
-async fn allowed_windows(source: &Arc<dyn WindowSource>, decision: &Decision) -> Vec<WindowInfo> {
+async fn allowed_windows(
+    source: &Arc<dyn WindowSource>,
+    decision: &Decision,
+    grant: Option<&StreamGrant>,
+) -> Vec<WindowInfo> {
     let source = Arc::clone(source);
     let mut windows = tokio::task::spawn_blocking(move || source.list_windows())
         .await
         .unwrap_or_default();
-    windows.retain(|w| decision.window_allowed(&w.app_id, &w.title));
+    windows.retain(|w| {
+        decision.window_allowed(&w.app_id, &w.title)
+            && grant.is_none_or(|grant| grant.permits_window(w))
+    });
     windows
 }
 
@@ -2220,6 +2322,7 @@ async fn push_windows(
     source: Arc<dyn WindowSource>,
     session: Arc<Session>,
     decision: Decision,
+    grant: Option<StreamGrant>,
     listed: Arc<tokio::sync::Mutex<Option<Vec<WindowInfo>>>>,
 ) {
     loop {
@@ -2227,7 +2330,7 @@ async fn push_windows(
         if listed.lock().await.is_none() {
             continue;
         }
-        let windows = allowed_windows(&source, &decision).await;
+        let windows = allowed_windows(&source, &decision, grant.as_ref()).await;
         let mut last = listed.lock().await;
         if last.as_ref() == Some(&windows) {
             continue;
@@ -2927,18 +3030,18 @@ mod limit_on_start_tests {
             stop: None,
         };
         assert!(
-            host.window_allowed(&control.decision(&viewer), WindowId(5))
+            host.window_allowed(&control.decision(&viewer), None, WindowId(5))
                 .await
         );
         control.limit_device(viewer, vec!["Sandustry*".into()]);
         assert!(
             !host
-                .window_allowed(&control.decision(&viewer), WindowId(5))
+                .window_allowed(&control.decision(&viewer), None, WindowId(5))
                 .await
         );
         control.limit_device(viewer, vec!["notepad*".into()]);
         assert!(
-            host.window_allowed(&control.decision(&viewer), WindowId(5))
+            host.window_allowed(&control.decision(&viewer), None, WindowId(5))
                 .await
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -3052,5 +3155,227 @@ mod serve_over_tests {
         assert!(refused.is_err());
         let _ = tokio::time::timeout(Duration::from_secs(20), host).await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod embedded_stream_grant_tests {
+    use super::*;
+    use windowcast_protocol::{ContentHint, WindowKind};
+    use windowcast_transport::{conduit, ClientCredential, Established};
+
+    const WAIT: Duration = Duration::from_secs(40);
+
+    fn listed(id: WindowId, kind: WindowKind, name: &str) -> WindowInfo {
+        WindowInfo {
+            id,
+            title: name.into(),
+            app_id: name.into(),
+            width: 640,
+            height: 480,
+            focused: true,
+            content: ContentHint::Game,
+            owner: None,
+            kind,
+            position: None,
+        }
+    }
+
+    struct Fixture;
+    impl WindowSource for Fixture {
+        fn list_windows(&self) -> Vec<WindowInfo> {
+            vec![
+                listed(WindowId(7), WindowKind::Normal, "Game"),
+                listed(WindowId(8), WindowKind::Normal, "Other"),
+                listed(WindowId::display(0), WindowKind::Display, "Display"),
+            ]
+        }
+        fn encoders(&self) -> Vec<VideoCodec> {
+            vec![VideoCodec::H264]
+        }
+        fn open(&self, _: WindowId, _: VideoCodec) -> Result<Box<dyn FrameSource>, String> {
+            panic!("a refused request must not reach capture")
+        }
+    }
+
+    type HostTask = tokio::task::JoinHandle<Result<(), TransportError>>;
+    async fn connect_peer(
+        control: Arc<HostControl>,
+        client: &Identity,
+    ) -> (Result<Established, TransportError>, HostTask) {
+        let mut trust = TrustStore::default();
+        trust.pin(control.peer_id());
+        let (host_end, client_end) = conduit::pair();
+        let (host_pipe, client_pipe) = tokio::io::duplex(64 * 1024);
+        let host = tokio::spawn(serve_over(
+            host_pipe,
+            "fixture".into(),
+            control,
+            Arc::new(Fixture),
+            host_end,
+        ));
+        let session = Session::over_conduit(client_end).await.unwrap();
+        let result = tokio::time::timeout(
+            WAIT,
+            windowcast_transport::connect(
+                client_pipe,
+                session,
+                client,
+                ClientCredential::Pinned(&trust),
+            ),
+        )
+        .await
+        .expect("signaling timed out");
+        (result, host)
+    }
+
+    async fn windows(session: &Session) -> Vec<WindowInfo> {
+        session
+            .send_control(&ControlMessage::ListWindowsRequest)
+            .await
+            .unwrap();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let ControlMessage::ListWindowsResponse(windows) =
+                    session.recv_control().await.unwrap()
+                {
+                    break windows;
+                }
+            }
+        })
+        .await
+        .expect("window list")
+    }
+
+    async fn ping(session: &Session) {
+        session.send_control(&ControlMessage::Ping).await.unwrap();
+        tokio::time::timeout(WAIT, async {
+            while session.recv_control().await.unwrap() != ControlMessage::Pong {}
+        })
+        .await
+        .expect("Pong");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn authenticated_grants_filter_desktop_and_revoke_only_changed_peer() {
+        let dir =
+            std::env::temp_dir().join(format!("windowcast-stream-grants-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = Identity::generate();
+        let b = Identity::generate();
+        let mut trusted = TrustStore::default();
+        trusted.pin(a.peer_id());
+        trusted.pin(b.peer_id());
+        trusted
+            .save(&dir.join(windowcast_identity::HOST_TRUST_FILE))
+            .unwrap();
+        let control = HostControl::open(&HostConfig {
+            listen: "127.0.0.1:0".into(),
+            pairing: false,
+            data_dir: dir.clone(),
+        })
+        .unwrap();
+        // Shared pairing alone must not grant admission.
+        control.set_stream_grants(Some(HashMap::new()));
+        let (denied, task) = connect_peer(Arc::clone(&control), &a).await;
+        assert!(
+            denied.is_err(),
+            "a pinned but ungranted peer must be refused"
+        );
+        assert!(tokio::time::timeout(WAIT, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        assert!(control.clients().is_empty());
+
+        let game = StreamGrant::GameWindows(vec!["Game".into()]);
+        control.set_stream_grants(Some(HashMap::from([
+            (a.peer_id(), StreamGrant::Desktop),
+            (b.peer_id(), game.clone()),
+        ])));
+        let (a_session, a_task) = connect_peer(Arc::clone(&control), &a).await;
+        let a_session = a_session.expect("desktop grant");
+        let (b_session, b_task) = connect_peer(Arc::clone(&control), &b).await;
+        let b_session = b_session.expect("game grant");
+        assert_eq!(windows(&a_session.session).await.len(), 3);
+        let b_windows = windows(&b_session.session).await;
+        assert_eq!(
+            b_windows.iter().map(|w| w.id).collect::<Vec<_>>(),
+            vec![WindowId(7)]
+        );
+        // A forged start request for a display cannot bypass the list.
+        let target = StreamTarget::Window(WindowId::display(0));
+        b_session
+            .session
+            .send_control(&ControlMessage::StreamStartRequest {
+                target,
+                generation: 1,
+                options: StreamOptions {
+                    backend: BackendKind::Native,
+                    codecs: vec![VideoCodec::H264],
+                    limits: StreamLimits::default(),
+                },
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let ControlMessage::StreamStartResponse {
+                    accepted,
+                    generation: 1,
+                    ..
+                } = b_session.session.recv_control().await.unwrap()
+                {
+                    assert!(!accepted);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("rejected forged display start");
+
+        // Downgrade an *active* desktop session; the game peer stays connected.
+        control.set_stream_grants(Some(HashMap::from([
+            (a.peer_id(), game.clone()),
+            (b.peer_id(), game.clone()),
+        ])));
+        assert!(tokio::time::timeout(WAIT, a_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
+        tokio::time::timeout(WAIT, async {
+            while a_session.session.recv_control().await.is_ok() {}
+        })
+        .await
+        .expect("revoked desktop session closed");
+        ping(&b_session.session).await;
+        assert_eq!(
+            control.clients().iter().map(|c| c.peer).collect::<Vec<_>>(),
+            vec![b.peer_id()]
+        );
+
+        control.set_stream_grants(Some(HashMap::from([(b.peer_id(), game)])));
+        let (denied, denied_task) = connect_peer(Arc::clone(&control), &a).await;
+        assert!(denied.is_err());
+        assert!(tokio::time::timeout(WAIT, denied_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        ping(&b_session.session).await;
+        assert!(
+            control.trusted().await.contains(&a.peer_id()),
+            "desktop revocation cannot erase shared pairing"
+        );
+        control.set_stream_grants(Some(HashMap::new()));
+        assert!(tokio::time::timeout(WAIT, b_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
+        assert!(control.clients().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
