@@ -3193,8 +3193,36 @@ mod embedded_stream_grant_tests {
         fn encoders(&self) -> Vec<VideoCodec> {
             vec![VideoCodec::H264]
         }
-        fn open(&self, _: WindowId, _: VideoCodec) -> Result<Box<dyn FrameSource>, String> {
-            panic!("a refused request must not reach capture")
+        fn open(&self, _: WindowId, codec: VideoCodec) -> Result<Box<dyn FrameSource>, String> {
+            assert_eq!(codec, VideoCodec::H264);
+            Ok(Box::new(Pattern {
+                encoder: video::OpenH264::new(250_000, 30)?,
+                first: true,
+            }))
+        }
+    }
+
+    // A real encoded synthetic frame, never any compositor or desktop content.
+    struct Pattern {
+        encoder: video::OpenH264,
+        first: bool,
+    }
+    impl FrameSource for Pattern {
+        fn next_frame(&mut self, keyframe: bool) -> Option<EncodedFrame> {
+            let duration = Duration::from_millis(33);
+            std::thread::sleep(duration);
+            let data = self
+                .encoder
+                .encode(64, 64, keyframe, |pixels| {
+                    pixels.resize(64 * 64 * 3 / 2, 128);
+                    Ok(())
+                })
+                .ok()??;
+            Some(EncodedFrame {
+                data,
+                duration,
+                size: std::mem::replace(&mut self.first, false).then_some((64, 64)),
+            })
         }
     }
 
@@ -3335,7 +3363,80 @@ mod embedded_stream_grant_tests {
         .await
         .expect("rejected forged display start");
 
-        // Downgrade an *active* desktop session; the game peer stays connected.
+        // Streaming-only consent does not grant the command/file service.
+        use windowcast_protocol::command::{ChannelId, ChannelKind, CommandMessage};
+        let id = ChannelId(9);
+        b_session
+            .session
+            .send_control(&ControlMessage::Command(CommandMessage::Open {
+                id,
+                kind: ChannelKind::Files,
+            }))
+            .await
+            .unwrap();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let ControlMessage::Command(CommandMessage::Refused {
+                    id: refused,
+                    reason,
+                }) = b_session.session.recv_control().await.unwrap()
+                {
+                    assert_eq!(refused, id);
+                    assert!(reason.contains("does not allow commands"));
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("file service refused");
+
+        // Start actual synthetic H.264 desktop media as the authorized peer.
+        let desktop = WindowId::display(0);
+        a_session
+            .session
+            .send_control(&ControlMessage::StreamStartRequest {
+                target: StreamTarget::Window(desktop),
+                generation: 2,
+                options: StreamOptions {
+                    backend: BackendKind::Native,
+                    codecs: vec![VideoCodec::H264],
+                    limits: StreamLimits::default(),
+                },
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let ControlMessage::StreamStartResponse {
+                    accepted,
+                    generation: 2,
+                    ..
+                } = a_session.session.recv_control().await.unwrap()
+                {
+                    assert!(accepted);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("authorized desktop stream");
+        let mut remote = tokio::time::timeout(WAIT, a_session.session.next_remote_window())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(remote.window(), desktop);
+        let frame = tokio::time::timeout(WAIT, remote.next_frame())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.codec, VideoCodec::H264);
+        assert!(!frame.data.is_empty());
+        assert!(control
+            .streams()
+            .iter()
+            .any(|s| s.peer == a.peer_id() && s.window == desktop));
+
+        // Downgrade an *active* desktop media session; the game peer stays connected.
         control.set_stream_grants(Some(HashMap::from([
             (a.peer_id(), game.clone()),
             (b.peer_id(), game.clone()),
@@ -3350,6 +3451,13 @@ mod embedded_stream_grant_tests {
         })
         .await
         .expect("revoked desktop session closed");
+        tokio::time::timeout(WAIT, async {
+            while control.streams().iter().any(|s| s.peer == a.peer_id()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("revoked desktop frame source stopped");
         ping(&b_session.session).await;
         assert_eq!(
             control.clients().iter().map(|c| c.peer).collect::<Vec<_>>(),
