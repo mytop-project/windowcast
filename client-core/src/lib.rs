@@ -17,6 +17,7 @@ mod command;
 pub mod ffi;
 pub mod ffi_terminal;
 pub mod files;
+pub mod jitter;
 pub mod recording;
 mod selector;
 

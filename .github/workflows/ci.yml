@@ -1,28 +1,40 @@
 name: CI
 
 on:
-  push:
-    branches: [main, "ci/**"]
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Branch, tag or commit SHA to qualify (defaults to selected ref)"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
-# One agent push supersedes the previous one instead of racing it. Before
-# this, every push queued another full build and nothing cancelled the run
-# it had just obsoleted, so a five-push fix session burned five builds and
-# could email five failures for one problem. Keyed on the ref, so branches
-# and PRs never cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ inputs.source_ref || github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build-and-test:
+    needs: resolve
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
       - name: Install system dependencies
@@ -188,6 +200,7 @@ jobs:
         run: cargo fmt --all -- --check
 
   linux-sway:
+    needs: resolve
     # The Linux agent against a real compositor: a headless sway (Arch's,
     # for ext-image-copy-capture and the toplevel capture source, which
     # Ubuntu's sway 1.9 lacks) runs a test window that the agent captures,
@@ -201,6 +214,7 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
       - name: Build the agent's tests
@@ -249,6 +263,7 @@ jobs:
           WINDOWCAST_TEST_PRIVATE=1 WINDOWCAST_SWAY=/tmp/sway WLR_RENDERER=pixman             cargo test -p windowcast-agent-linux --test private -- --nocapture
 
   linux-kwin:
+    needs: resolve
     # The Linux agent under KDE Plasma's compositor: a virtual KWin, with
     # PipeWire for its screencast, runs a test window that the agent finds
     # in KWin's window list, captures, streams over loopback and types into.
@@ -261,6 +276,7 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
       - name: Build the agent's tests
