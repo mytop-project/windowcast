@@ -478,9 +478,17 @@ pub(crate) trait Grabber: Send {
     fn poll(&mut self, timeout: Duration) -> Result<bool, String>;
     /// The latest picture, once there is one.
     fn picture(&mut self) -> Option<windowcast_host::video::Bgra<'_>>;
+    // Only a grabber that can revalidate a compositor grant may attest to it.
+    fn grant_alive(&mut self) -> bool {
+        false
+    }
 }
 
 impl Grabber for Capture {
+    fn grant_alive(&mut self) -> bool {
+        Capture::grant_alive(self)
+    }
+
     fn poll(&mut self, timeout: Duration) -> Result<bool, String> {
         Capture::poll(self, timeout)
     }

@@ -1422,7 +1422,9 @@ impl<'a> Serving<'a> {
             ControlMessage::Input(_) if self.decision.input == Some(false) => {}
             ControlMessage::Input(event) => self.input(event),
             ControlMessage::Clipboard(_)
-                if self.grant.is_some() || self.decision.input == Some(false) || !self.host.source.accepts_remote_input() => {}
+                if self.grant.is_some()
+                    || self.decision.input == Some(false)
+                    || !self.host.source.accepts_remote_input() => {}
             ControlMessage::Clipboard(text) => {
                 *self.clipboard.lock().expect("clipboard") = Some(text.clone());
                 let source = Arc::clone(&self.host.source);
@@ -1571,8 +1573,15 @@ impl<'a> Serving<'a> {
         } else if running {
             Err(format!("this window is already carried by {kind:?}"))
         } else {
-            host.start(&self.session, self.peer, window, &options, &self.rtt, self.feed_finished.clone())
-                .await
+            host.start(
+                &self.session,
+                self.peer,
+                window,
+                &options,
+                &self.rtt,
+                self.feed_finished.clone(),
+            )
+            .await
         };
         let response = match started {
             Ok(started) => {
@@ -1680,7 +1689,12 @@ impl<'a> Serving<'a> {
         };
         if let Some((kind, carrier)) = entry.carriers.remove(&generation) {
             drop(carrier);
-            if session_track(kind) && !entry.carriers.values().any(|(other, _)| session_track(*other)) {
+            if session_track(kind)
+                && !entry
+                    .carriers
+                    .values()
+                    .any(|(other, _)| session_track(*other))
+            {
                 self.session.detach_window(window).await?;
             }
         }
@@ -2662,7 +2676,9 @@ fn feed(
                     height,
                 };
                 let _ = runtime.block_on(session.send_control(&resized));
-                if stop.load(Ordering::SeqCst) { break; }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let encoder = frames.describe();
                 control.update_stream(serial, |status| {
                     status.size = Some((width, height));
@@ -2693,7 +2709,10 @@ fn feed(
         watcher.abort();
         control.streams.lock().expect("streams").remove(&serial);
         if !stop.load(Ordering::SeqCst) {
-            let _ = finished.send(FinishedFeed { window: track.window(), stop });
+            let _ = finished.send(FinishedFeed {
+                window: track.window(),
+                stop,
+            });
         }
     });
 }
@@ -2743,7 +2762,8 @@ async fn receive_microphone(
         let session_stopped = Arc::clone(&session_stopped);
         std::thread::spawn(move || {
             for samples in samples_rx {
-                if playback_stopped.load(Ordering::SeqCst) || session_stopped.load(Ordering::SeqCst) {
+                if playback_stopped.load(Ordering::SeqCst) || session_stopped.load(Ordering::SeqCst)
+                {
                     break;
                 }
                 sink.play(&samples);

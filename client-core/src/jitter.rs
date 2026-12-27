@@ -212,10 +212,7 @@ mod tests {
         b.push(0, 0);
         b.push(3 * F, 3);
         b.push(2 * F, 2);
-        assert_eq!(
-            drain(&mut b),
-            (0..4).map(Slot::Packet).collect::<Vec<_>>()
-        );
+        assert_eq!(drain(&mut b), (0..4).map(Slot::Packet).collect::<Vec<_>>());
     }
 
     #[test]
@@ -285,10 +282,7 @@ mod tests {
         for i in 0..5u32 {
             b.push(start.wrapping_add(i * F), i);
         }
-        assert_eq!(
-            drain(&mut b),
-            (0..5).map(Slot::Packet).collect::<Vec<_>>()
-        );
+        assert_eq!(drain(&mut b), (0..5).map(Slot::Packet).collect::<Vec<_>>());
         assert_eq!(b.stats().late, 0);
         assert_eq!(b.stats().lost, 0);
     }
