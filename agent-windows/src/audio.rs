@@ -3,14 +3,16 @@
 //! play, and nothing else (a browser's sound comes from a child process).
 //! Windows converts it to 48 kHz stereo 16-bit for us.
 
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 
 use windowcast_host::audio::AudioSource;
 use windowcast_protocol::WindowId;
 use windows::core::{implement, Interface, HRESULT};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
@@ -20,19 +22,37 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("{what}: {e}")
 }
 
+// The waiting worker and the completion callback share this event. The
+// callback may still run after the worker times out.
+struct ActivationEvent(isize);
+
+impl ActivationEvent {
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.0 as *mut _)
+    }
+}
+
+impl Drop for ActivationEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.handle());
+        }
+    }
+}
+
 /// Signals an event when the asynchronous activation completes.
 #[implement(
     IActivateAudioInterfaceCompletionHandler,
     windows::Win32::System::Com::IAgileObject
 )]
-struct Activated(isize);
+struct Activated(Arc<ActivationEvent>);
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
     fn ActivateCompleted(
         &self,
         _: windows::core::Ref<'_, IActivateAudioInterfaceAsyncOperation>,
     ) -> windows::core::Result<()> {
-        unsafe { SetEvent(HANDLE(self.0 as *mut _)) }
+        unsafe { SetEvent(self.0.handle()) }
     }
 }
 
@@ -51,14 +71,10 @@ struct BlobVariant {
 const VT_BLOB: u16 = 65;
 
 pub struct ProcessAudio {
-    client: IAudioClient,
-    capture: IAudioCaptureClient,
-    event: HANDLE,
+    request: Option<Sender<()>>,
+    samples: Receiver<Option<Vec<i16>>>,
+    worker: Option<JoinHandle<()>>,
 }
-
-// Created in, and used from, the multithreaded apartment; the audio
-// client and its capture service are free-threaded there.
-unsafe impl Send for ProcessAudio {}
 
 impl ProcessAudio {
     /// Starts capturing what `window`'s process tree plays.
@@ -76,8 +92,88 @@ impl ProcessAudio {
     /// Starts capturing what process `pid` and the processes it started
     /// play.
     pub fn open_process(pid: u32) -> Result<Self, String> {
+        let (started, startup) = mpsc::channel();
+        let (request, requests) = mpsc::channel();
+        let (reply, samples) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("windowcast-wasapi".into())
+            .spawn(move || {
+                let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                if let Err(error) = com.ok() {
+                    let _ = started.send(Err(format!("audio COM initialization: {error}")));
+                    return;
+                }
+                let _com = AudioApartment;
+                let mut capture = match Capture::open(pid) {
+                    Ok(capture) => capture,
+                    Err(error) => {
+                        let _ = started.send(Err(error));
+                        return;
+                    }
+                };
+                if started.send(Ok(())).is_err() {
+                    return;
+                }
+                while requests.recv().is_ok() {
+                    let chunk = capture.next_samples();
+                    let ended = chunk.is_none();
+                    if reply.send(chunk).is_err() || ended {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| format!("could not start the audio worker: {error}"))?;
+        match startup.recv() {
+            Ok(Ok(())) => Ok(Self {
+                request: Some(request),
+                samples,
+                worker: Some(worker),
+            }),
+            Ok(Err(error)) => {
+                let _ = worker.join();
+                Err(error)
+            }
+            Err(error) => {
+                let _ = worker.join();
+                Err(format!("audio worker ended during startup: {error}"))
+            }
+        }
+    }
+}
+
+impl AudioSource for ProcessAudio {
+    fn next_samples(&mut self) -> Option<Vec<i16>> {
+        self.request.as_ref()?.send(()).ok()?;
+        self.samples.recv().ok().flatten()
+    }
+}
+
+impl Drop for ProcessAudio {
+    fn drop(&mut self) {
+        drop(self.request.take());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+struct AudioApartment;
+
+impl Drop for AudioApartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+struct Capture {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    event: HANDLE,
+}
+
+impl Capture {
+    fn open(pid: u32) -> Result<Self, String> {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let params = AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
                 Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
@@ -94,8 +190,9 @@ impl ProcessAudio {
                 data: &params as *const AUDIOCLIENT_ACTIVATION_PARAMS as *const u8,
             };
             let done = CreateEventW(None, false, false, None).map_err(err("event"))?;
+            let done = Arc::new(ActivationEvent(done.0 as isize));
             let handler: IActivateAudioInterfaceCompletionHandler =
-                Activated(done.0 as isize).into();
+                Activated(Arc::clone(&done)).into();
             let operation = ActivateAudioInterfaceAsync(
                 VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
                 &IAudioClient::IID,
@@ -103,8 +200,7 @@ impl ProcessAudio {
                 &handler,
             )
             .map_err(err("process loopback (needs Windows 10 2004 or later)"))?;
-            let waited = WaitForSingleObject(done, 5000);
-            let _ = CloseHandle(done);
+            let waited = WaitForSingleObject(done.handle(), 5000);
             if waited != WAIT_OBJECT_0 {
                 return Err("the audio activation did not finish".into());
             }
@@ -141,26 +237,38 @@ impl ProcessAudio {
                 )
                 .map_err(err("audio client initialize"))?;
             let event = CreateEventW(None, false, false, None).map_err(err("event"))?;
-            client.SetEventHandle(event).map_err(err("event handle"))?;
-            let capture: IAudioCaptureClient =
-                client.GetService().map_err(err("capture service"))?;
-            client.Start().map_err(err("start"))?;
-            Ok(ProcessAudio {
-                client,
-                capture,
-                event,
-            })
+            let capture = (|| {
+                client.SetEventHandle(event).map_err(err("event handle"))?;
+                let capture: IAudioCaptureClient =
+                    client.GetService().map_err(err("capture service"))?;
+                client.Start().map_err(err("start"))?;
+                Ok(capture)
+            })();
+            match capture {
+                Ok(capture) => Ok(Self {
+                    client,
+                    capture,
+                    event,
+                }),
+                Err(error) => {
+                    drop(client);
+                    let _ = CloseHandle(event);
+                    Err(error)
+                }
+            }
         }
     }
-}
 
-impl AudioSource for ProcessAudio {
     fn next_samples(&mut self) -> Option<Vec<i16>> {
         let mut samples = Vec::new();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let _ = WaitForSingleObject(self.event, Duration::from_millis(100).as_millis() as u32);
-            loop {
+            let wait = WaitForSingleObject(self.event, 100);
+            if wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT {
+                return None;
+            }
+            // Yield to the stream loop even if WASAPI keeps queuing packets.
+            // The next request can drain any remaining packets in order.
+            for _ in 0..32 {
                 let pending = match self.capture.GetNextPacketSize() {
                     Ok(pending) => pending,
                     Err(_) => return None,
@@ -185,14 +293,16 @@ impl AudioSource for ProcessAudio {
                     samples
                         .extend_from_slice(std::slice::from_raw_parts(data as *const i16, count));
                 }
-                let _ = self.capture.ReleaseBuffer(frames);
+                if self.capture.ReleaseBuffer(frames).is_err() {
+                    return None;
+                }
             }
         }
         Some(samples)
     }
 }
 
-impl Drop for ProcessAudio {
+impl Drop for Capture {
     fn drop(&mut self) {
         unsafe {
             let _ = self.client.Stop();

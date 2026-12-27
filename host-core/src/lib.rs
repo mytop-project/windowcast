@@ -1068,6 +1068,12 @@ struct Stream {
     _handoff: Option<Box<dyn Send>>,
 }
 
+// Feed threads can report completion, but only their owning session may remove tracks.
+struct FinishedFeed {
+    window: WindowId,
+    stop: Arc<AtomicBool>,
+}
+
 /// The carriers of one window's stream (docs/BACKENDS.md, "One window,
 /// any carrier"), by generation, and its sound, which goes on whatever
 /// carries the picture.
@@ -1076,6 +1082,14 @@ struct WindowStreams {
     carriers: std::collections::HashMap<u32, (BackendKind, Stream)>,
     /// Stops the window's sound when dropped.
     audio: Option<Stream>,
+}
+
+impl WindowStreams {
+    fn generation_for(&self, stop: &Arc<AtomicBool>) -> Option<u32> {
+        self.carriers.iter().find_map(|(generation, (_, carrier))| {
+            Arc::ptr_eq(&carrier.stop, stop).then_some(*generation)
+        })
+    }
 }
 
 /// A started stream: on the session (a track), or handed off.
@@ -1143,6 +1157,7 @@ impl Drop for Stream {
 /// What ends with a session, in the order it lets go.
 struct Guards<'a> {
     _listed: Listed<'a>,
+    _microphone: StopFlag,
     _tasks: Vec<AbortOnDrop>,
     _compat: CompatSession,
     _cursor: StopFlag,
@@ -1163,6 +1178,8 @@ struct Serving<'a> {
     revoked: tokio::sync::watch::Receiver<bool>,
     channels: command::Channels,
     streams: std::collections::HashMap<WindowId, WindowStreams>,
+    feed_finished: tokio::sync::mpsc::UnboundedSender<FinishedFeed>,
+    finished_feeds: tokio::sync::mpsc::UnboundedReceiver<FinishedFeed>,
     /// The window the client's input is going to.
     focus: Option<WindowId>,
     clipboard: Arc<std::sync::Mutex<Option<String>>>,
@@ -1306,17 +1323,22 @@ impl<'a> Serving<'a> {
         let input = SessionInput::with_revocation(Arc::clone(&host.source), input_revoked);
         let clipboard = Arc::new(std::sync::Mutex::new(None::<String>));
         let mut tasks = Vec::new();
-        if grant.is_none() {
+        let microphone_stop = StopFlag(Arc::new(AtomicBool::new(false)));
+        let policy_allows_aux_input = grant.is_none() && decision.input != Some(false);
+        if policy_allows_aux_input {
             tasks.push(AbortOnDrop(tokio::spawn(share_clipboard(
                 Arc::clone(&host.source),
                 Arc::clone(&session),
                 Arc::clone(&clipboard),
-            ))));
-            tasks.push(AbortOnDrop(tokio::spawn(receive_microphone(
-                Arc::clone(&session),
-                Arc::clone(&host.source),
+                policy_allows_aux_input,
             ))));
         }
+        tasks.push(AbortOnDrop(tokio::spawn(receive_microphone(
+            Arc::clone(&session),
+            Arc::clone(&host.source),
+            Arc::clone(&microphone_stop.0),
+            policy_allows_aux_input,
+        ))));
         let rtt = Arc::new(RoundTrip::default());
         let ping_guard = AbortOnDrop(tokio::spawn(ping(Arc::clone(&session), Arc::clone(&rtt))));
         // The window list as last sent; `None` until the client asks for it.
@@ -1362,6 +1384,7 @@ impl<'a> Serving<'a> {
                 result = session.send_control(&message) => result?,
             }
         }
+        let (feed_finished, finished_feeds) = tokio::sync::mpsc::unbounded_channel();
         Ok(Serving {
             host,
             session,
@@ -1372,6 +1395,8 @@ impl<'a> Serving<'a> {
             revoked,
             channels,
             streams,
+            feed_finished,
+            finished_feeds,
             focus: None,
             input,
             clipboard,
@@ -1381,6 +1406,7 @@ impl<'a> Serving<'a> {
             rtt,
             _guards: Guards {
                 _listed: listed_guard,
+                _microphone: microphone_stop,
                 _tasks: {
                     tasks.extend([ping_guard, windows_guard, host_state_guard]);
                     tasks
@@ -1396,11 +1422,11 @@ impl<'a> Serving<'a> {
             ControlMessage::Input(_) if self.decision.input == Some(false) => {}
             ControlMessage::Input(event) => self.input(event),
             ControlMessage::Clipboard(_)
-                if self.grant.is_some() || !self.host.source.accepts_remote_input() => {}
+                if self.grant.is_some() || self.decision.input == Some(false) || !self.host.source.accepts_remote_input() => {}
             ControlMessage::Clipboard(text) => {
                 *self.clipboard.lock().expect("clipboard") = Some(text.clone());
                 let source = Arc::clone(&self.host.source);
-                tokio::task::spawn_blocking(move || source.set_clipboard(&text));
+                let _ = tokio::task::spawn_blocking(move || source.set_clipboard(&text)).await;
             }
             ControlMessage::ListWindowsRequest => self.list_windows().await?,
             ControlMessage::StreamStartRequest {
@@ -1545,7 +1571,7 @@ impl<'a> Serving<'a> {
         } else if running {
             Err(format!("this window is already carried by {kind:?}"))
         } else {
-            host.start(&self.session, self.peer, window, &options, &self.rtt)
+            host.start(&self.session, self.peer, window, &options, &self.rtt, self.feed_finished.clone())
                 .await
         };
         let response = match started {
@@ -1654,7 +1680,7 @@ impl<'a> Serving<'a> {
         };
         if let Some((kind, carrier)) = entry.carriers.remove(&generation) {
             drop(carrier);
-            if session_track(kind) {
+            if session_track(kind) && !entry.carriers.values().any(|(other, _)| session_track(*other)) {
                 self.session.detach_window(window).await?;
             }
         }
@@ -1755,8 +1781,16 @@ impl Host {
             } => Ok(()),
             result = async {
                 loop {
-                    let message = serving.session.recv_control().await?;
-                    serving.handle(message).await?;
+                    tokio::select! {
+                        biased;
+                        Some(finished) = serving.finished_feeds.recv() => {
+                            let generation = serving.streams.get(&finished.window).and_then(|entry| entry.generation_for(&finished.stop));
+                            if let Some(generation) = generation {
+                                serving.stop_carrier(finished.window, generation).await?;
+                            }
+                        }
+                        message = serving.session.recv_control() => serving.handle(message?).await?,
+                    }
                 }
             } => result,
         };
@@ -1803,6 +1837,7 @@ impl Host {
         window: WindowId,
         options: &StreamOptions,
         rtt: &Arc<RoundTrip>,
+        feed_finished: tokio::sync::mpsc::UnboundedSender<FinishedFeed>,
     ) -> Result<Started, String> {
         // Of the backends the client may ask for, the session-track ones
         // are served here and the others handed off; one this host does
@@ -1888,6 +1923,7 @@ impl Host {
                 limits: Arc::clone(&limits),
             },
             Arc::clone(&stop),
+            feed_finished,
             Arc::clone(&self.control),
             serial,
         );
@@ -2385,7 +2421,11 @@ async fn share_clipboard(
     source: Arc<dyn WindowSource>,
     session: Arc<Session>,
     last: Arc<std::sync::Mutex<Option<String>>>,
+    policy_allows_input: bool,
 ) {
+    if !policy_allows_input || !source.accepts_remote_input() {
+        return;
+    }
     let mut seen = None;
     loop {
         let source_now = Arc::clone(&source);
@@ -2585,6 +2625,7 @@ fn feed(
     mut frames: Box<dyn FrameSource>,
     feedback: Feedback,
     stop: Arc<AtomicBool>,
+    finished: tokio::sync::mpsc::UnboundedSender<FinishedFeed>,
     control: Arc<HostControl>,
     serial: u64,
 ) {
@@ -2621,6 +2662,7 @@ fn feed(
                     height,
                 };
                 let _ = runtime.block_on(session.send_control(&resized));
+                if stop.load(Ordering::SeqCst) { break; }
                 let encoder = frames.describe();
                 control.update_stream(serial, |status| {
                     status.size = Some((width, height));
@@ -2636,7 +2678,7 @@ fn feed(
             });
             let written =
                 runtime.block_on(track.write_frame(Bytes::from(frame.data), frame.duration));
-            if written.is_err() {
+            if written.is_err() || stop.load(Ordering::SeqCst) {
                 break;
             }
             if let Some(quality) = adapting.sent(bytes as usize, &track, frames.as_mut()) {
@@ -2650,17 +2692,8 @@ fn feed(
         }
         watcher.abort();
         control.streams.lock().expect("streams").remove(&serial);
-        // A window that closed by itself ends its stream here; a stopped
-        // carrier was already detached by the session loop.
         if !stop.load(Ordering::SeqCst) {
-            let window = track.window();
-            let _ = runtime.block_on(session.detach_audio(window));
-            let _ = runtime.block_on(session.detach_window(window));
-            let _ =
-                runtime
-                    .block_on(session.send_control(&ControlMessage::StreamStopped(
-                        StreamTarget::Window(window),
-                    )));
+            let _ = finished.send(FinishedFeed { window: track.window(), stop });
         }
     });
 }
@@ -2668,12 +2701,23 @@ fn feed(
 /// Plays the client's microphone, when it sends one, into the agent's
 /// virtual microphone: Opus decoded here, played on a thread of its own
 /// (a sink may block).
-async fn receive_microphone(session: Arc<Session>, source: Arc<dyn WindowSource>) {
+async fn receive_microphone(
+    session: Arc<Session>,
+    source: Arc<dyn WindowSource>,
+    session_stopped: Arc<AtomicBool>,
+    policy_allows_input: bool,
+) {
     use windowcast_transport::RemoteTrack;
+    let mut decoders = tokio::task::JoinSet::new();
     while let Ok(track) = session.next_remote_track().await {
+        while decoders.try_join_next().is_some() {}
         let RemoteTrack::Microphone(mut remote) = track else {
             continue;
         };
+        // Drain track announcements even for view-only peers, without opening a sink.
+        if !policy_allows_input || !source.accepts_remote_input() {
+            continue;
+        }
         let source = Arc::clone(&source);
         let opened = tokio::task::spawn_blocking(move || source.microphone())
             .await
@@ -2693,21 +2737,27 @@ async fn receive_microphone(session: Arc<Session>, source: Arc<dyn WindowSource>
         let Ok(mut decoder) = opus::Decoder::new(audio::RATE, opus::Channels::Stereo) else {
             continue;
         };
-        let (samples_tx, samples_rx) = std::sync::mpsc::channel::<Vec<i16>>();
+        let (samples_tx, samples_rx) = std::sync::mpsc::sync_channel::<Vec<i16>>(4);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let playback_stopped = Arc::clone(&stopped);
+        let session_stopped = Arc::clone(&session_stopped);
         std::thread::spawn(move || {
             for samples in samples_rx {
+                if playback_stopped.load(Ordering::SeqCst) || session_stopped.load(Ordering::SeqCst) {
+                    break;
+                }
                 sink.play(&samples);
             }
         });
-        tokio::spawn(async move {
+        let playback = StopFlag(stopped);
+        decoders.spawn(async move {
+            let _playback = playback;
             let mut pcm = vec![0i16; 5760 * audio::CHANNELS];
             while let Ok(packet) = remote.next_packet().await {
                 if let Ok(frames) = decoder.decode(&packet.data, &mut pcm, false) {
-                    if samples_tx
-                        .send(pcm[..frames * audio::CHANNELS].to_vec())
-                        .is_err()
-                    {
-                        return;
+                    match samples_tx.try_send(pcm[..frames * audio::CHANNELS].to_vec()) {
+                        Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return,
                     }
                 }
             }
@@ -3485,5 +3535,32 @@ mod embedded_stream_grant_tests {
             .is_ok());
         assert!(control.clients().is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod feed_completion_tests {
+    use super::*;
+
+    #[test]
+    fn old_feed_cannot_match_a_replacement_with_the_same_generation() {
+        let mut streams = WindowStreams::default();
+        let old_stop = Arc::new(AtomicBool::new(false));
+        let replacement_stop = Arc::new(AtomicBool::new(false));
+        let stream = |stop: &Arc<AtomicBool>| Stream {
+            stop: Arc::clone(stop),
+            limits: Arc::new(std::sync::Mutex::new(StreamLimits::default())),
+            _handoff: None,
+        };
+
+        streams
+            .carriers
+            .insert(7, (BackendKind::Native, stream(&old_stop)));
+        assert_eq!(streams.generation_for(&old_stop), Some(7));
+        streams
+            .carriers
+            .insert(7, (BackendKind::Native, stream(&replacement_stop)));
+        assert_eq!(streams.generation_for(&old_stop), None);
+        assert_eq!(streams.generation_for(&replacement_stop), Some(7));
     }
 }

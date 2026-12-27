@@ -1579,7 +1579,6 @@ impl ClientSession {
         }
     }
 
-    /// Gives the host this client's clipboard text.
     /// Asks the host to sign an SSH user certificate for `public_key` (an
     /// OpenSSH public key line), for the account this client signed in
     /// with; it arrives as an [`Event::SshCertificate`].
@@ -1589,7 +1588,11 @@ impl ClientSession {
         })
     }
 
+    /// Gives the host this client's clipboard text when remote input is allowed.
     pub fn set_clipboard(&self, text: &str) -> Result<(), ClientError> {
+        if self.shared.remote_input_blocked.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         self.send(ControlMessage::Clipboard(text.to_owned()))
     }
 
@@ -2183,7 +2186,12 @@ async fn pump_events(
                     shape,
                 },
             ),
-            ControlMessage::Clipboard(text) => Event::Clipboard { text },
+            ControlMessage::Clipboard(text) => {
+                if shared.remote_input_blocked.load(Ordering::Relaxed) {
+                    continue;
+                }
+                Event::Clipboard { text }
+            }
             ControlMessage::SshCertificateResponse(answer) => match answer {
                 Ok(certificate) => Event::SshCertificate {
                     certificate: Some(certificate),

@@ -55,6 +55,11 @@ pub trait VideoSource: Send {
     /// Blocks until the next frame; a keyframe when asked. `None` ends the
     /// stream.
     fn next_frame(&mut self, keyframe: bool) -> Option<VideoFrame>;
+
+    /// Like `next_frame`, with a stop signal for polling capture sources.
+    fn next_frame_until(&mut self, keyframe: bool, _stop: &AtomicBool) -> Option<VideoFrame> {
+        self.next_frame(keyframe)
+    }
 }
 
 /// Where a stream's input goes, in the order it came.
@@ -267,32 +272,17 @@ fn run(
         key: launch.key,
         key_id: launch.key_id,
     });
-    let sound = apps.audio(launch.app);
-    let audio_thread = {
-        let (stop, ping) = (Arc::clone(&launch.stop), launch.ping_payload.clone());
-        let duration = config.audio_ms;
-        std::thread::spawn(move || send_audio(audio, sound, duration, key, &ping, rtsp_peer, &stop))
-    };
     let control = Control::listen(any(control::CONTROL_PORT), launch.key, launch.connect_data)
         .map_err(|e| format!("control port: {e}"))?;
 
-    // The client's video pings say where to send.
-    video
-        .set_read_timeout(Some(Duration::from_millis(200)))
-        .map_err(|e| e.to_string())?;
-    let started = Instant::now();
-    let mut buf = [0u8; 256];
-    let peer = loop {
-        if launch.stop.load(Ordering::SeqCst) || started.elapsed() > Duration::from_secs(15) {
-            return Err("the client never pinged the video port".into());
-        }
-        if let Ok((n, from)) = video.recv_from(&mut buf) {
-            let ping = &buf[..n];
-            let ours = ping.len() >= 16 && &ping[..16] == launch.ping_payload.as_bytes();
-            let legacy = ping == b"PING";
-            if (ours || legacy) && rtsp_peer.is_none_or(|p| p.ip() == from.ip()) {
-                break from;
-            }
+    let (peer, mut source) = match wait_for_video_peer(&video, launch, rtsp_peer)
+        .and_then(|peer| apps.open(launch.app, config).map(|source| (peer, source)))
+    {
+        Ok(ready) => ready,
+        Err(error) => {
+            drop(control.sender);
+            let _ = control.worker.join();
+            return Err(error);
         }
     };
     println!(
@@ -312,12 +302,18 @@ fn run(
             ""
         },
     );
-    let mut source = apps.open(launch.app, config)?;
 
     // The control stream on its own thread, so input is delivered as it
     // comes rather than between frames.
     let wants_keyframe = Arc::new(AtomicBool::new(true));
     let left = Arc::new(AtomicBool::new(false));
+    // Start audio after fallible stream setup so failed launches release the port.
+    let sound = apps.audio(launch.app);
+    let audio_thread = {
+        let (stop, ping) = (Arc::clone(&left), launch.ping_payload.clone());
+        let duration = config.audio_ms;
+        std::thread::spawn(move || send_audio(audio, sound, duration, key, &ping, rtsp_peer, &stop))
+    };
     let mut sink = apps.input(launch.app, config);
     let events = control.events;
     let listener = {
@@ -349,6 +345,7 @@ fn run(
             left.store(true, Ordering::SeqCst);
         })
     };
+    let control_worker = control.worker;
     let control = control.sender;
 
     let mut packetizer = Packetizer::new(config.packet_size);
@@ -357,7 +354,7 @@ fn run(
         .then(|| VideoCipher::new(&launch.key));
     let epoch = Instant::now();
     let mut sent = 0u64;
-    loop {
+    let result = loop {
         if launch.stop.load(Ordering::SeqCst) {
             control.send(
                 control::TERMINATION,
@@ -366,18 +363,19 @@ fn run(
                 true,
             );
             std::thread::sleep(Duration::from_millis(200));
-            let _ = listener.join();
-            let _ = audio_thread.join();
-            return Ok(());
+            break Ok(());
         }
         if left.load(Ordering::SeqCst) {
             println!("gamestream: the client left after {sent} frames");
-            return Ok(());
+            break Ok(());
         }
         let keyframe = wants_keyframe.swap(false, Ordering::SeqCst);
-        let Some(frame) = source.next_frame(keyframe) else {
-            left.store(true, Ordering::SeqCst);
-            return Err("the app's picture ended".into());
+        let frame = source.next_frame_until(keyframe, &left);
+        if launch.stop.load(Ordering::SeqCst) || left.load(Ordering::SeqCst) {
+            continue;
+        }
+        let Some(frame) = frame else {
+            break Err("the app's picture ended".into());
         };
         let timestamp = (epoch.elapsed().as_micros() * 9 / 100) as u32;
         for packet in packetizer.packets(&frame.data, frame.idr, timestamp) {
@@ -388,6 +386,38 @@ fn run(
             let _ = video.send_to(&packet, peer);
         }
         sent += 1;
+    };
+    left.store(true, Ordering::SeqCst);
+    let _ = listener.join();
+    let _ = audio_thread.join();
+    drop(control);
+    let _ = control_worker.join();
+    result
+}
+
+fn wait_for_video_peer(
+    video: &UdpSocket,
+    launch: &Launch,
+    rtsp_peer: Option<SocketAddr>,
+) -> Result<SocketAddr, String> {
+    // The client's video pings say where to send.
+    video
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    let mut buf = [0u8; 256];
+    loop {
+        if launch.stop.load(Ordering::SeqCst) || started.elapsed() > Duration::from_secs(15) {
+            return Err("the client never pinged the video port".into());
+        }
+        if let Ok((n, from)) = video.recv_from(&mut buf) {
+            let ping = &buf[..n];
+            let ours = ping.len() >= 16 && &ping[..16] == launch.ping_payload.as_bytes();
+            let legacy = ping == b"PING";
+            if (ours || legacy) && rtsp_peer.is_none_or(|p| p.ip() == from.ip()) {
+                return Ok(from);
+            }
+        }
     }
 }
 
@@ -402,9 +432,10 @@ fn send_audio(
     rtsp_peer: Option<SocketAddr>,
     stop: &AtomicBool,
 ) {
-    socket
-        .set_read_timeout(Some(Duration::from_millis(100)))
-        .ok();
+    if let Err(error) = socket.set_read_timeout(Some(Duration::from_millis(100))) {
+        eprintln!("gamestream: could not prepare audio ping timeout: {error}");
+        return;
+    }
     let mut buf = [0u8; 256];
     let peer = loop {
         if stop.load(Ordering::SeqCst) {
