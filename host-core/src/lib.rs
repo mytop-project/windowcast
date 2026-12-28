@@ -180,6 +180,15 @@ pub trait WindowSource: Send + Sync + 'static {
         None
     }
 
+    /// Mixed playback for an explicitly admitted whole display. Separate
+    /// from window audio so a restricted game grant cannot select it.
+    fn open_display_audio(
+        &self,
+        _display: WindowId,
+    ) -> Option<Result<Box<dyn audio::AudioSource>, String>> {
+        None
+    }
+
     /// The host's virtual microphone, which a client's microphone plays
     /// into. `None` when this host has none.
     fn microphone(&self) -> Option<Result<Box<dyn audio::MicrophoneSink>, String>> {
@@ -1599,8 +1608,14 @@ impl<'a> Serving<'a> {
                 let entry = self.streams.entry(window).or_default();
                 if entry.audio.is_none() {
                     entry.audio = Some(
-                        host.start_audio(&self.session, window, started.serial)
-                            .await,
+                        host.start_audio(
+                            &self.session,
+                            window,
+                            started.serial,
+                            self.grant.as_ref(),
+                            Arc::clone(&self.input.revoked),
+                        )
+                        .await,
                     );
                 }
                 entry
@@ -1970,6 +1985,8 @@ impl Host {
         session: &Arc<Session>,
         window: WindowId,
         serial: Option<u64>,
+        grant: Option<&StreamGrant>,
+        revoked: Arc<AtomicBool>,
     ) -> Stream {
         let stop = Arc::new(AtomicBool::new(false));
         let handle = Stream {
@@ -1978,7 +1995,8 @@ impl Host {
             _handoff: None,
         };
         let serial = serial.unwrap_or(0);
-        self.start_audio_on(session, window, &stop, serial).await;
+        self.start_audio_on(session, window, &stop, serial, grant, revoked)
+            .await;
         handle
     }
 
@@ -1988,12 +2006,20 @@ impl Host {
         window: WindowId,
         stop: &Arc<AtomicBool>,
         serial: u64,
+        grant: Option<&StreamGrant>,
+        revoked: Arc<AtomicBool>,
     ) {
+        if revoked.load(Ordering::Acquire) {
+            return;
+        }
         let source = Arc::clone(&self.source);
-        let opened = tokio::task::spawn_blocking(move || source.open_audio(window))
-            .await
-            .ok()
-            .flatten();
+        let grant = grant.cloned();
+        let opened = tokio::task::spawn_blocking(move || {
+            open_stream_audio(source.as_ref(), window, grant.as_ref())
+        })
+        .await
+        .ok()
+        .flatten();
         let capture = match opened {
             None => return,
             Some(Err(e)) => {
@@ -2002,6 +2028,9 @@ impl Host {
             }
             Some(Ok(capture)) => capture,
         };
+        if revoked.load(Ordering::Acquire) || !capture.is_current() {
+            return;
+        }
         let track = match session.attach_audio(window).await {
             Ok(track) => track,
             Err(e) => {
@@ -2017,7 +2046,24 @@ impl Host {
             Arc::clone(stop),
             Arc::clone(&self.control),
             serial,
+            revoked,
         );
+    }
+}
+
+fn open_stream_audio(
+    source: &dyn WindowSource,
+    window: WindowId,
+    grant: Option<&StreamGrant>,
+) -> Option<Result<Box<dyn audio::AudioSource>, String>> {
+    if window.display_index().is_some() {
+        // Standalone pairing is not explicit desktop-mix consent.
+        if !matches!(grant, Some(StreamGrant::Desktop)) {
+            return None;
+        }
+        source.open_display_audio(window)
+    } else {
+        source.open_audio(window)
     }
 }
 
@@ -2800,6 +2846,7 @@ fn feed_audio(
     stop: Arc<AtomicBool>,
     control: Arc<HostControl>,
     serial: u64,
+    revoked: Arc<AtomicBool>,
 ) {
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
@@ -2810,19 +2857,22 @@ fn feed_audio(
                 return;
             }
         };
-        while !stop.load(Ordering::SeqCst) {
-            let Some(samples) = capture.next_samples() else {
-                break;
-            };
-            let encoded = match packets.push(&samples) {
-                Ok(encoded) => encoded,
-                Err(e) => {
-                    eprintln!("window {}: audio encoding failed: {e}", track.window().0);
-                    break;
-                }
-            };
+        let admitted = || !stop.load(Ordering::SeqCst) && !revoked.load(Ordering::Acquire);
+        loop {
+            let encoded =
+                match audio::next_admitted_packets(capture.as_mut(), &mut packets, admitted) {
+                    Ok(Some(encoded)) => encoded,
+                    Ok(None) => break,
+                    Err(e) => {
+                        eprintln!("window {}: audio encoding failed: {e}", track.window().0);
+                        break;
+                    }
+                };
             let count = encoded.len() as u64;
             for packet in encoded {
+                if !admitted() || !capture.is_current() {
+                    return;
+                }
                 let written = runtime
                     .block_on(track.write_packet(Bytes::from(packet), Duration::from_millis(20)));
                 if written.is_err() {
@@ -3277,6 +3327,49 @@ mod embedded_stream_grant_tests {
                 first: true,
             }))
         }
+    }
+
+    #[test]
+    fn desktop_mix_requires_explicit_desktop_consent_and_window_audio_is_unchanged() {
+        struct AudioFixture;
+        impl WindowSource for AudioFixture {
+            fn list_windows(&self) -> Vec<WindowInfo> {
+                Fixture.list_windows()
+            }
+            fn encoders(&self) -> Vec<VideoCodec> {
+                Fixture.encoders()
+            }
+            fn open(
+                &self,
+                window: WindowId,
+                codec: VideoCodec,
+            ) -> Result<Box<dyn FrameSource>, String> {
+                Fixture.open(window, codec)
+            }
+            fn open_audio(
+                &self,
+                _: WindowId,
+            ) -> Option<Result<Box<dyn audio::AudioSource>, String>> {
+                Some(Err("window audio".into()))
+            }
+            fn open_display_audio(
+                &self,
+                _: WindowId,
+            ) -> Option<Result<Box<dyn audio::AudioSource>, String>> {
+                Some(Err("desktop mix".into()))
+            }
+        }
+        let window = WindowId(7);
+        let display = WindowId::display(0);
+        let game = StreamGrant::GameWindows(vec!["Game".into()]);
+        assert!(open_stream_audio(&AudioFixture, display, None).is_none());
+        assert!(open_stream_audio(&AudioFixture, display, Some(&game)).is_none());
+        assert!(
+            matches!(open_stream_audio(&AudioFixture, display, Some(&StreamGrant::Desktop)), Some(Err(e)) if e == "desktop mix")
+        );
+        assert!(
+            matches!(open_stream_audio(&AudioFixture, window, Some(&game)), Some(Err(e)) if e == "window audio")
+        );
     }
 
     // A real encoded synthetic frame, never any compositor or desktop content.

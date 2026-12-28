@@ -8,10 +8,34 @@ pub const CHANNELS: usize = 2;
 
 /// An agent's capture of one window's sound.
 pub trait AudioSource: Send {
+    /// Whether the source is still bound to the admitted capture generation.
+    /// Rechecked after a potentially blocking read and before each packet.
+    fn is_current(&self) -> bool {
+        true
+    }
+
     /// Waits up to about 100 ms for more sound: interleaved stereo 16-bit
     /// samples at 48 kHz, possibly none (the window is quiet). `None` ends
     /// the audio (the window went away).
     fn next_samples(&mut self) -> Option<Vec<i16>>;
+}
+
+/// Revalidate consent and source generation on both sides of the blocking capture.
+pub(crate) fn next_admitted_packets(
+    source: &mut dyn AudioSource,
+    encoder: &mut OpusPackets,
+    admitted: impl Fn() -> bool,
+) -> Result<Option<Vec<Vec<u8>>>, String> {
+    if !admitted() || !source.is_current() {
+        return Ok(None);
+    }
+    let Some(samples) = source.next_samples() else {
+        return Ok(None);
+    };
+    if !admitted() || !source.is_current() {
+        return Ok(None);
+    }
+    encoder.push(&samples).map(Some)
 }
 
 /// Where a client's microphone plays on the host: a virtual microphone
@@ -76,6 +100,52 @@ impl OpusPackets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_completed_after_revocation_never_produces_an_opus_packet() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Capture<'a> {
+            revoked: &'a AtomicBool,
+            revoke_in_read: bool,
+            reads: usize,
+        }
+        impl AudioSource for Capture<'_> {
+            fn next_samples(&mut self) -> Option<Vec<i16>> {
+                self.reads += 1;
+                if self.revoke_in_read {
+                    self.revoked.store(true, Ordering::Release);
+                }
+                Some(vec![1000; 960 * 2])
+            }
+        }
+        let revoked = AtomicBool::new(false);
+        let admitted = || !revoked.load(Ordering::Acquire);
+        let mut capture = Capture {
+            revoked: &revoked,
+            revoke_in_read: false,
+            reads: 0,
+        };
+        let mut encoder = OpusPackets::new().unwrap();
+        assert_eq!(
+            next_admitted_packets(&mut capture, &mut encoder, admitted)
+                .unwrap()
+                .unwrap()
+                .len(),
+            1
+        );
+        capture.revoke_in_read = true;
+        assert!(next_admitted_packets(&mut capture, &mut encoder, admitted)
+            .unwrap()
+            .is_none());
+        assert_eq!(capture.reads, 2);
+        assert!(next_admitted_packets(&mut capture, &mut encoder, admitted)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            capture.reads, 2,
+            "revocation must stop further source reads"
+        );
+    }
 
     #[test]
     fn twenty_milliseconds_make_a_packet_that_decodes() {

@@ -987,6 +987,17 @@ impl WindowSource for KdeSource {
         Some(Ok(Box::new(crate::audio::WindowAudio::for_process(w.pid))))
     }
 
+    fn open_display_audio(
+        &self,
+        window: WindowId,
+    ) -> Option<Result<Box<dyn windowcast_host::audio::AudioSource>, String>> {
+        let index = usize::from(window.display_index()?);
+        if index >= self.kwin.displays().len() {
+            return None;
+        }
+        Some(crate::audio::DesktopAudio::open().map(|audio| Box::new(audio) as _))
+    }
+
     fn microphone(
         &self,
     ) -> Option<Result<Box<dyn windowcast_host::audio::MicrophoneSink>, String>> {

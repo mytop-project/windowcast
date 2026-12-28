@@ -40,7 +40,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev libclang-dev pkg-config libpam0g-dev libkrb5-dev
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev libclang-dev pkg-config libpam0g-dev libkrb5-dev pulseaudio pulseaudio-utils
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -52,6 +52,9 @@ jobs:
 
       - name: Test workspace
         run: cargo test --workspace
+
+      - name: Explicit desktop playback on isolated virtual audio sinks
+        run: bash agent-linux/tests/desktop-audio-fixture.sh
 
       # Same-device sessions (droidtop and its own desktop container) must
       # connect with no network up: run the two-peer tests again in a

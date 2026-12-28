@@ -311,6 +311,17 @@ audio, clipboard, cursor and the window's own events never move: they
 are the session's. The window's sound starts with its first carrier,
 whichever it is, and stops with its stream.
 
+On Linux, a whole-display stream can carry the seat's desktop playback mix
+only with an explicit application-provided Desktop streaming grant. It uses
+the default **playback sink's verified monitor**, not the default recording
+source or a microphone. This is playback of the desktop, not a separate
+sound device inferred from the selected video output. A different sink,
+unverified monitor, private compositor, or replaced compositor generation
+ends the audio; the host does not silently reroute it. Pairing alone,
+a game-window grant, or a video-only source cannot open desktop audio.
+Revoking the grant stops subsequent audio reads and packets, including a
+read which returns after revocation; a packet already sent cannot be recalled.
+
 ### When a carrier switches, and why it does not flap
 
 The client's selector chooses (it knows its decoders, its screen and the

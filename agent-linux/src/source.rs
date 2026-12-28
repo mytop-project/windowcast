@@ -319,6 +319,20 @@ impl WindowSource for LinuxSource {
         }))
     }
 
+    fn open_display_audio(
+        &self,
+        window: WindowId,
+    ) -> Option<Result<Box<dyn windowcast_host::audio::AudioSource>, String>> {
+        if self.mode != SourceMode::Full
+            || self.options().private_session
+            || window.display_index().is_none()
+            || !sway_displays().iter().any(|display| display.id == window)
+        {
+            return None;
+        }
+        Some(crate::audio::DesktopAudio::open().map(|audio| Box::new(audio) as _))
+    }
+
     fn microphone(
         &self,
     ) -> Option<Result<Box<dyn windowcast_host::audio::MicrophoneSink>, String>> {

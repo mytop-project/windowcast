@@ -94,9 +94,10 @@ impl Recording {
             if Instant::now() >= deadline {
                 return Err("the Pulse server did not answer".into());
             }
-            if let IterateResult::Err(e) = mainloop.iterate(true) {
+            if let IterateResult::Err(e) = mainloop.iterate(false) {
                 return Err(format!("Pulse: {e}"));
             }
+            std::thread::sleep(Duration::from_millis(5));
         }
         Ok(Recording {
             stream: None,
@@ -105,14 +106,84 @@ impl Recording {
         })
     }
 
-    /// Runs the main loop until `done` says the operation finished.
+    /// Runs the main loop for a bounded introspection operation.
     fn wait(&mut self, state: impl Fn() -> OperationState) -> Result<(), String> {
+        self.wait_until(state, Instant::now() + Duration::from_secs(5))
+    }
+
+    fn wait_until(
+        &mut self,
+        state: impl Fn() -> OperationState,
+        deadline: Instant,
+    ) -> Result<(), String> {
         while state() == OperationState::Running {
-            if let IterateResult::Err(e) = self.mainloop.iterate(true) {
+            if Instant::now() >= deadline {
+                return Err("Pulse introspection timed out".into());
+            }
+            if let IterateResult::Err(e) = self.mainloop.iterate(false) {
                 return Err(format!("Pulse: {e}"));
             }
+            std::thread::sleep(Duration::from_millis(5));
         }
         Ok(())
+    }
+
+    /// Resolve the desktop playback sink's exact monitor source, never the default recording source.
+    fn desktop_monitor(&mut self) -> Result<Monitor, String> {
+        // The three introspection requests share one deadline; a stalled
+        // server must not hold the capture thread across revocation indefinitely.
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let name = Rc::new(RefCell::new(None::<String>));
+        let into = name.clone();
+        let op = self.context.introspect().get_server_info(move |info| {
+            *into.borrow_mut() = info.default_sink_name.as_ref().map(ToString::to_string);
+        });
+        self.wait_until(|| op.get_state(), deadline)?;
+        let name = name
+            .borrow()
+            .clone()
+            .filter(|n| !n.is_empty() && n != "windowcast_microphone_sink")
+            .ok_or("no eligible default playback sink")?;
+        let monitor = Rc::new(RefCell::new(None::<Monitor>));
+        let into = monitor.clone();
+        let op = self
+            .context
+            .introspect()
+            .get_sink_info_by_name(&name, move |item| {
+                if let ListResult::Item(info) = item {
+                    if let Some(source) = info.monitor_source_name.as_ref() {
+                        *into.borrow_mut() = Some(Monitor {
+                            sink: info.index,
+                            source: info.monitor_source,
+                            name: source.to_string(),
+                        });
+                    }
+                }
+            });
+        self.wait_until(|| op.get_state(), deadline)?;
+        let monitor = monitor
+            .borrow()
+            .clone()
+            .filter(|m| !m.name.is_empty())
+            .ok_or("playback sink has no monitor")?;
+        let valid = Rc::new(RefCell::new(false));
+        let into = valid.clone();
+        let expected = monitor.clone();
+        let op = self
+            .context
+            .introspect()
+            .get_source_info_by_index(monitor.source, move |item| {
+                if let ListResult::Item(info) = item {
+                    *into.borrow_mut() = info.index == expected.source
+                        && info.name.as_deref() == Some(expected.name.as_str())
+                        && info.monitor_of_sink == Some(expected.sink);
+                }
+            });
+        self.wait_until(|| op.get_state(), deadline)?;
+        if !*valid.borrow() {
+            return Err("the playback monitor identity could not be verified".into());
+        }
+        Ok(monitor)
     }
 
     /// A sink input played by one of `pids`, and its sink's monitor source.
@@ -154,7 +225,7 @@ impl Recording {
     }
 
     /// Records sink input `input` through `monitor`.
-    fn record(&mut self, input: u32, monitor: &str) -> Result<(), String> {
+    fn record(&mut self, input: Option<u32>, monitor: &str) -> Result<(), String> {
         let spec = Spec {
             format: Format::S16le,
             channels: 2,
@@ -162,9 +233,11 @@ impl Recording {
         };
         let mut stream =
             Stream::new(&mut self.context, "window sound", &spec, None).ok_or("no Pulse stream")?;
-        stream
-            .set_monitor_stream(input)
-            .map_err(|e| format!("monitor stream: {e}"))?;
+        if let Some(input) = input {
+            stream
+                .set_monitor_stream(input)
+                .map_err(|e| format!("monitor stream: {e}"))?;
+        }
         // Fragments of 20 ms, for little delay.
         let attr = BufferAttr {
             maxlength: u32::MAX,
@@ -192,9 +265,10 @@ impl Recording {
             if Instant::now() >= deadline {
                 return Err("the recording did not start".into());
             }
-            if let IterateResult::Err(e) = self.mainloop.iterate(true) {
+            if let IterateResult::Err(e) = self.mainloop.iterate(false) {
                 return Err(format!("Pulse: {e}"));
             }
+            std::thread::sleep(Duration::from_millis(5));
         }
         self.stream = Some(stream);
         Ok(())
@@ -291,7 +365,7 @@ impl WindowAudio {
         let Some((input, monitor)) = recording.find(&process_tree(self.pid))? else {
             return Ok(false);
         };
-        recording.record(input, &monitor)?;
+        recording.record(Some(input), &monitor)?;
         self.recording = Some(recording);
         Ok(true)
     }
@@ -325,5 +399,228 @@ impl AudioSource for WindowAudio {
                 Some(Vec::new())
             }
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Monitor {
+    sink: u32,
+    source: u32,
+    name: String,
+}
+
+/// One seat's playback mix, requested only after the host admits explicit desktop consent.
+/// Pin the monitor chosen on first use; never follow a replacement route or private session.
+pub(crate) struct DesktopAudio {
+    generation: u64,
+    recording: Option<(Monitor, Recording)>,
+}
+
+// Like WindowAudio, the non-Send Pulse objects are created and used solely on the audio thread.
+unsafe impl Send for DesktopAudio {}
+
+impl DesktopAudio {
+    pub(crate) fn open() -> Result<Self, String> {
+        if crate::display::current().is_some() {
+            return Err("private display playback is not isolated".into());
+        }
+        Ok(Self {
+            generation: crate::display::generation(),
+            recording: None,
+        })
+    }
+
+    fn same_seat(&self) -> bool {
+        crate::display::current().is_none() && crate::display::generation() == self.generation
+    }
+
+    fn same_monitor(&self) -> bool {
+        self.recording.as_ref().is_none_or(|(monitor, recording)| {
+            recording.stream.as_ref().is_some_and(|stream| {
+                stream.get_state() == StreamState::Ready
+                    && stream.get_device_index() == Some(monitor.source)
+                    && stream.get_device_name().as_deref() == Some(monitor.name.as_str())
+            })
+        })
+    }
+}
+
+impl AudioSource for DesktopAudio {
+    fn is_current(&self) -> bool {
+        self.same_seat() && self.same_monitor()
+    }
+
+    fn next_samples(&mut self) -> Option<Vec<i16>> {
+        if !self.is_current() {
+            return None;
+        }
+        if self.recording.is_none() {
+            let start = (|| -> Result<_, String> {
+                let mut recording = Recording::connect()?;
+                let monitor = recording.desktop_monitor()?;
+                recording.record(None, &monitor.name)?;
+                Ok((monitor, recording))
+            })();
+            self.recording = match start {
+                Ok(recording) => Some(recording),
+                Err(e) => {
+                    eprintln!("desktop sound: {e}");
+                    return None;
+                }
+            };
+        }
+        if !self.is_current() {
+            return None;
+        }
+        let (monitor, recording) = self.recording.as_mut()?;
+        // Refuse a route change instead of moving the capture. Check the exact
+        // sink + monitor identity again even when a server reuses a name.
+        match recording.desktop_monitor() {
+            Ok(current) if current == *monitor => {}
+            Ok(_) => {
+                eprintln!("desktop sound: playback route changed");
+                return None;
+            }
+            Err(e) => {
+                eprintln!("desktop sound: playback route could not be verified: {e}");
+                return None;
+            }
+        }
+        let samples = match recording.read(Duration::from_millis(100)) {
+            Ok(Some(samples)) => samples,
+            Ok(None) => {
+                eprintln!("desktop sound: monitor stream ended");
+                return None;
+            }
+            Err(e) => {
+                eprintln!("desktop sound: monitor read failed: {e}");
+                return None;
+            }
+        };
+        if self.is_current() {
+            Some(samples)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod desktop_audio_tests {
+    use super::*;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn play_tone(sink: &str) -> (std::process::Child, std::thread::JoinHandle<()>) {
+        let mut player = Command::new("pacat")
+            .args([
+                "--playback",
+                "--raw",
+                "--rate=48000",
+                "--channels=2",
+                "--format=s16le",
+            ])
+            .arg(format!("--device={sink}"))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = player.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            let signal: Vec<u8> = (0..96_000)
+                .flat_map(|i| {
+                    let sample = ((i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin()
+                        * 8000.0) as i16;
+                    [sample, sample].into_iter().flat_map(i16::to_le_bytes)
+                })
+                .collect();
+            stdin.write_all(&signal).unwrap();
+        });
+        (player, writer)
+    }
+
+    /// Must run only against the explicitly named disposable server. The test
+    /// does not open any real recording device or compositor.
+    #[test]
+    #[ignore = "requires the isolated virtual Pulse server"]
+    fn desktop_monitor_captures_only_selected_playback_and_stops_on_route_change() {
+        assert_eq!(
+            std::env::var("WINDOWCAST_TEST_PULSE_NULL").as_deref(),
+            Ok("1")
+        );
+        let server = std::env::var("PULSE_SERVER").unwrap();
+        assert!(
+            server.starts_with("unix:/tmp/windowcast-test-pulse.")
+                && server.ends_with("/native.sock")
+        );
+        let mut recording = Recording::connect().expect("isolated Pulse server");
+        let monitor = recording.desktop_monitor().expect("playback monitor");
+        assert_eq!(monitor.name, "wc_playback.monitor");
+        drop(recording);
+        let mut audio = DesktopAudio::open().unwrap();
+        assert!(audio.next_samples().is_some());
+        // The other sink's monitor is the default recording source. Real
+        // playback on that sink must not leak into the chosen sink's capture.
+        let (mut decoy, writer) = play_tone("wc_decoy");
+        // Keep reading the admitted monitor as a real host would. Pausing
+        // the capture while the decoy drains can overrun its Pulse buffer.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let decoy_status = loop {
+            let samples = audio.next_samples().expect("selected monitor still bound");
+            assert!(
+                samples.iter().all(|s| s.unsigned_abs() < 1000),
+                "decoy source leaked"
+            );
+            if let Some(status) = decoy.try_wait().unwrap() {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "decoy playback did not finish");
+        };
+        writer.join().unwrap();
+        assert!(decoy_status.success());
+        let (mut player, writer) = play_tone("wc_playback");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut heard_playback = false;
+        while Instant::now() < deadline {
+            let samples = audio.next_samples().expect("monitor still bound");
+            if samples.iter().any(|s| s.unsigned_abs() > 1000) {
+                heard_playback = true;
+                break;
+            }
+        }
+        assert!(
+            heard_playback,
+            "no synthetic playback signal reached the verified monitor"
+        );
+        // A second playback route is not silently selected.
+        assert!(Command::new("pactl")
+            .args(["set-default-sink", "wc_decoy"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(
+            audio.next_samples().is_none(),
+            "the old stream must end on sink change"
+        );
+        writer.join().unwrap();
+        assert!(player.wait().unwrap().success());
+        assert!(Command::new("pactl")
+            .args(["set-default-sink", "wc_playback"])
+            .status()
+            .unwrap()
+            .success());
+        let audio = DesktopAudio::open().unwrap();
+        // Changing the served compositor invalidates even an unopened source.
+        crate::display::set(Some(crate::display::Display {
+            name: "synthetic-private".into(),
+            wayland: "/tmp/nonexistent-wayland".into(),
+            sway: "/tmp/nonexistent-sway".into(),
+        }));
+        assert!(!audio.is_current());
+        assert!(DesktopAudio::open().is_err());
+        crate::display::set(None);
+        assert!(
+            !audio.is_current(),
+            "returning to the old seat does not revive a source"
+        );
     }
 }

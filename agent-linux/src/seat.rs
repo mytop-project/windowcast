@@ -99,6 +99,12 @@ impl WindowSource for SeatSource {
     fn open_audio(&self, window: WindowId) -> Option<Result<Box<dyn audio::AudioSource>, String>> {
         each!(self, s => s.open_audio(window))
     }
+    fn open_display_audio(
+        &self,
+        window: WindowId,
+    ) -> Option<Result<Box<dyn audio::AudioSource>, String>> {
+        each!(self, s => s.open_display_audio(window))
+    }
     fn microphone(&self) -> Option<Result<Box<dyn audio::MicrophoneSink>, String>> {
         each!(self, s => s.microphone())
     }
