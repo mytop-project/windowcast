@@ -50,6 +50,10 @@ impl StreamGrant {
     }
 }
 
+/// An embedded host may verify its current persisted application consent
+/// at every direct and carried admission, in addition to its in-memory map.
+pub type GrantValidator = Arc<dyn Fn(&PeerId) -> bool + Send + Sync>;
+
 struct Active {
     status: ClientStatus,
     grant: Option<StreamGrant>,
@@ -66,24 +70,45 @@ pub(crate) struct AdmissionLease {
 #[derive(Default)]
 pub(crate) struct Admission {
     grants: Option<HashMap<PeerId, StreamGrant>>,
+    validator: Option<GrantValidator>,
     active: HashMap<u64, Active>,
 }
 
 impl Admission {
     /// Outer None means no consent; inner None means standalone, unrestricted.
     pub(crate) fn scope(&self, peer: &PeerId) -> Option<Option<StreamGrant>> {
+        if self
+            .validator
+            .as_ref()
+            .is_some_and(|validate| !validate(peer))
+        {
+            return None;
+        }
         scope(&self.grants, peer)
     }
 
     pub(crate) fn set_grants(&mut self, grants: Option<HashMap<PeerId, StreamGrant>>) {
+        self.set_validated_grants(grants, None);
+    }
+
+    pub(crate) fn set_validated_grants(
+        &mut self,
+        grants: Option<HashMap<PeerId, StreamGrant>>,
+        validator: Option<GrantValidator>,
+    ) {
         for active in self.active.values() {
-            if scope(&grants, &active.status.peer) != Some(active.grant.clone()) {
+            if scope(&grants, &active.status.peer) != Some(active.grant.clone())
+                || validator
+                    .as_ref()
+                    .is_some_and(|validate| !validate(&active.status.peer))
+            {
                 // Never reauthorize an existing lease, even if consent is granted again.
                 active.input_revoked.store(true, Ordering::Release);
                 active.revoke.send_replace(true);
             }
         }
         self.grants = grants;
+        self.validator = validator;
     }
 
     pub(crate) fn register(&mut self, serial: u64, status: ClientStatus) -> Option<AdmissionLease> {
@@ -173,6 +198,28 @@ mod tests {
         assert!(!StreamGrant::GameWindows(vec![]).permits_window(&game));
         assert!(StreamGrant::Desktop.permits_window(&display));
         assert!(!StreamGrant::Desktop.permits_window(&secure));
+    }
+
+    #[test]
+    fn external_validator_denies_future_admission_and_revokes_only_its_viewer() {
+        let a = PeerId([7; 32]);
+        let b = PeerId([8; 32]);
+        let allowed = Arc::new(AtomicBool::new(true));
+        let gate = Arc::clone(&allowed);
+        let validator: GrantValidator =
+            Arc::new(move |peer| *peer != a || gate.load(Ordering::Acquire));
+        let grants = HashMap::from([(a, StreamGrant::Desktop), (b, StreamGrant::Desktop)]);
+        let mut admission = Admission::default();
+        admission.set_validated_grants(Some(grants.clone()), Some(validator.clone()));
+        let a_lease = admission.register(1, status(a)).unwrap();
+        let b_lease = admission.register(2, status(b)).unwrap();
+        allowed.store(false, Ordering::Release);
+        // The persisted check runs during admission, even before the
+        // embedding application's next periodic grant reconciliation.
+        assert!(admission.register(3, status(a)).is_none());
+        admission.set_validated_grants(Some(grants), Some(validator));
+        assert!(*a_lease.revoked.borrow());
+        assert!(!*b_lease.revoked.borrow());
     }
 
     #[test]

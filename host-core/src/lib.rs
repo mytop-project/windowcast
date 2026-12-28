@@ -27,8 +27,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use admission::StreamGrant;
 use admission::{Admission, AdmissionLease};
+pub use admission::{GrantValidator, StreamGrant};
 use bytes::Bytes;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -690,6 +690,20 @@ impl HostControl {
     /// not command channels, clipboard, microphone or compatibility handoffs.
     pub fn set_stream_grants(&self, grants: Option<HashMap<PeerId, StreamGrant>>) {
         self.admission.lock().expect("admission").set_grants(grants);
+    }
+
+    /// Replace the embedded map and its persisted-consent check together.
+    /// The validator must be bounded and must not call back into HostControl.
+    /// Admission checks it both before and after authenticating a viewer.
+    pub fn set_validated_stream_grants(
+        &self,
+        grants: HashMap<PeerId, StreamGrant>,
+        validator: GrantValidator,
+    ) {
+        self.admission
+            .lock()
+            .expect("admission")
+            .set_validated_grants(Some(grants), Some(validator));
     }
 
     fn admits_stream_peer(&self, peer: &PeerId) -> bool {
@@ -3401,6 +3415,14 @@ mod embedded_stream_grant_tests {
         control: Arc<HostControl>,
         client: &Identity,
     ) -> (Result<Established, TransportError>, HostTask) {
+        connect_peer_source(control, client, Arc::new(Fixture)).await
+    }
+
+    async fn connect_peer_source(
+        control: Arc<HostControl>,
+        client: &Identity,
+        source: Arc<dyn WindowSource>,
+    ) -> (Result<Established, TransportError>, HostTask) {
         let mut trust = TrustStore::default();
         trust.pin(control.peer_id());
         let (host_end, client_end) = conduit::pair();
@@ -3409,7 +3431,7 @@ mod embedded_stream_grant_tests {
             host_pipe,
             "fixture".into(),
             control,
-            Arc::new(Fixture),
+            source,
             host_end,
         ));
         let session = Session::over_conduit(client_end).await.unwrap();
@@ -3452,6 +3474,202 @@ mod embedded_stream_grant_tests {
         })
         .await
         .expect("Pong");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn validated_desktop_consent_denies_admission_and_ends_encrypted_audio() {
+        use windowcast_transport::RemoteTrack;
+
+        struct SoundFixture {
+            held: Arc<AtomicBool>,
+            released: Arc<AtomicBool>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl WindowSource for SoundFixture {
+            fn list_windows(&self) -> Vec<WindowInfo> {
+                Fixture.list_windows()
+            }
+            fn encoders(&self) -> Vec<VideoCodec> {
+                Fixture.encoders()
+            }
+            fn open(
+                &self,
+                window: WindowId,
+                codec: VideoCodec,
+            ) -> Result<Box<dyn FrameSource>, String> {
+                Fixture.open(window, codec)
+            }
+            fn open_display_audio(
+                &self,
+                _: WindowId,
+            ) -> Option<Result<Box<dyn audio::AudioSource>, String>> {
+                Some(Ok(Box::new(SoundRead {
+                    first: true,
+                    held: Arc::clone(&self.held),
+                    released: Arc::clone(&self.released),
+                    dropped: Arc::clone(&self.dropped),
+                })))
+            }
+        }
+        struct SoundRead {
+            first: bool,
+            held: Arc<AtomicBool>,
+            released: Arc<AtomicBool>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl Drop for SoundRead {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::Release);
+            }
+        }
+        impl audio::AudioSource for SoundRead {
+            fn next_samples(&mut self) -> Option<Vec<i16>> {
+                if std::mem::replace(&mut self.first, false) {
+                    return Some(vec![4000; 960 * 2]);
+                }
+                self.held.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !self.released.load(Ordering::Acquire) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Some(vec![8000; 960 * 2])
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("windowcast-validated-audio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let viewer = Identity::generate();
+        let mut trust = TrustStore::default();
+        trust.pin(viewer.peer_id());
+        trust
+            .save(&dir.join(windowcast_identity::HOST_TRUST_FILE))
+            .unwrap();
+        let control = HostControl::open(&HostConfig {
+            listen: "127.0.0.1:0".into(),
+            pairing: false,
+            data_dir: dir.clone(),
+        })
+        .unwrap();
+        let allowed = Arc::new(AtomicBool::new(false));
+        let gate = Arc::clone(&allowed);
+        let validator: GrantValidator = Arc::new(move |_| gate.load(Ordering::Acquire));
+        let scopes = HashMap::from([(viewer.peer_id(), StreamGrant::Desktop)]);
+        let held = Arc::new(AtomicBool::new(false));
+        let released = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let source: Arc<dyn WindowSource> = Arc::new(SoundFixture {
+            held: Arc::clone(&held),
+            released: Arc::clone(&released),
+            dropped: Arc::clone(&dropped),
+        });
+        control.set_validated_stream_grants(scopes.clone(), Arc::clone(&validator));
+        let (denied, denied_task) =
+            connect_peer_source(Arc::clone(&control), &viewer, Arc::clone(&source)).await;
+        assert!(
+            denied.is_err(),
+            "persisted gate overrides an in-memory Desktop grant"
+        );
+        assert!(tokio::time::timeout(WAIT, denied_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err());
+        assert!(!held.load(Ordering::Acquire));
+
+        allowed.store(true, Ordering::Release);
+        let (session, task) = connect_peer_source(Arc::clone(&control), &viewer, source).await;
+        let session = session.expect("current persistent consent");
+        let desktop = WindowId::display(0);
+        session
+            .session
+            .send_control(&ControlMessage::StreamStartRequest {
+                target: StreamTarget::Window(desktop),
+                generation: 1,
+                options: StreamOptions {
+                    backend: BackendKind::Native,
+                    codecs: vec![VideoCodec::H264],
+                    limits: StreamLimits::default(),
+                },
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let ControlMessage::StreamStartResponse {
+                    accepted,
+                    generation: 1,
+                    ..
+                } = session.session.recv_control().await.unwrap()
+                {
+                    assert!(accepted);
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("desktop start");
+        let mut remote = tokio::time::timeout(WAIT, async {
+            loop {
+                if let RemoteTrack::Audio(audio) =
+                    session.session.next_remote_track().await.unwrap()
+                {
+                    break audio;
+                }
+            }
+        })
+        .await
+        .expect("desktop audio track");
+        let packet = tokio::time::timeout(WAIT, remote.next_packet())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!packet.data.is_empty());
+        let mut decoder = opus::Decoder::new(audio::RATE, opus::Channels::Stereo).unwrap();
+        assert_eq!(
+            decoder
+                .decode(&packet.data, &mut vec![0i16; 960 * 2], false)
+                .unwrap(),
+            960
+        );
+        tokio::time::timeout(WAIT, async {
+            while !held.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        allowed.store(false, Ordering::Release);
+        control.set_validated_stream_grants(scopes, validator);
+        released.store(true, Ordering::Release);
+        assert!(tokio::time::timeout(WAIT, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
+        tokio::time::timeout(WAIT, async {
+            while session.session.recv_control().await.is_ok() {}
+        })
+        .await
+        .expect("revoked control channel ended");
+        tokio::time::timeout(WAIT, async {
+            while !dropped.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("revoked capture dropped");
+        // The WebRTC remote track need not emit an ending event on session
+        // teardown. The control channel and capture above must actually close;
+        // the released read must not create another packet.
+        assert!(
+            !matches!(
+                tokio::time::timeout(Duration::from_millis(500), remote.next_packet()).await,
+                Ok(Ok(_))
+            ),
+            "the read released after revocation cannot yield a second encrypted packet"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
