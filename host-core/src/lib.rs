@@ -1074,6 +1074,11 @@ struct FinishedFeed {
     stop: Arc<AtomicBool>,
 }
 
+struct FeedLifetime {
+    stop: Arc<AtomicBool>,
+    finished: tokio::sync::mpsc::UnboundedSender<FinishedFeed>,
+}
+
 /// The carriers of one window's stream (docs/BACKENDS.md, "One window,
 /// any carrier"), by generation, and its sound, which goes on whatever
 /// carries the picture.
@@ -1936,8 +1941,10 @@ impl Host {
                 rtt: Arc::clone(rtt),
                 limits: Arc::clone(&limits),
             },
-            Arc::clone(&stop),
-            feed_finished,
+            FeedLifetime {
+                stop: Arc::clone(&stop),
+                finished: feed_finished,
+            },
             Arc::clone(&self.control),
             serial,
         );
@@ -2638,11 +2645,11 @@ fn feed(
     track: WindowTrack,
     mut frames: Box<dyn FrameSource>,
     feedback: Feedback,
-    stop: Arc<AtomicBool>,
-    finished: tokio::sync::mpsc::UnboundedSender<FinishedFeed>,
+    lifetime: FeedLifetime,
     control: Arc<HostControl>,
     serial: u64,
 ) {
+    let FeedLifetime { stop, finished } = lifetime;
     // The first frame is always a keyframe.
     let want_keyframe = Arc::new(AtomicBool::new(true));
     let requests = track.clone();
