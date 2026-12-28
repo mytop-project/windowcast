@@ -992,7 +992,32 @@ where
         stop: None,
     });
     let session = Session::over_conduit(conduit).await?;
-    host.serve_session(stream, address, session, false).await
+    host.serve_session(stream, address, session, false, None)
+        .await
+}
+
+/// Serves an embedded viewer over a carrier authenticated to a particular
+/// paired device. The caller resolves that pairing to the expected viewer
+/// identity; a different trusted viewer cannot use this carrier.
+pub async fn serve_over_for_peer<S>(
+    stream: S,
+    address: String,
+    control: Arc<HostControl>,
+    source: Arc<dyn WindowSource>,
+    conduit: windowcast_transport::conduit::Conduit,
+    expected_peer: PeerId,
+) -> Result<(), TransportError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let host = Arc::new(Host {
+        control,
+        source,
+        stop: None,
+    });
+    let session = Session::over_conduit(conduit).await?;
+    host.serve_session(stream, address, session, false, Some(expected_peer))
+        .await
 }
 
 /// Runs a host on an already bound listener, watched and steered through
@@ -1229,12 +1254,22 @@ impl<'a> Serving<'a> {
         address: String,
         session: Session,
         pairing: bool,
+        expected_peer: Option<PeerId>,
     ) -> Result<Serving<'a>, TransportError>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
         let control = &host.control;
-        let trusted = control.admitted().await;
+        let mut trusted = control.admitted().await;
+        if let Some(expected) = expected_peer {
+            // Authentication must use the viewer assigned to this carrier,
+            // not any other device the standalone trust store happens to pin.
+            let allowed = trusted.is_pinned(&expected);
+            trusted = TrustStore::default();
+            if allowed {
+                trusted.pin(expected);
+            }
+        }
         let pin = if pairing {
             control.pairing.current().await
         } else {
@@ -1259,6 +1294,10 @@ impl<'a> Serving<'a> {
 
         let peer = established.peer;
         let session = Arc::new(established.session);
+        if expected_peer.is_some_and(|expected| expected != peer) {
+            let _ = session.close().await;
+            return Err(TransportError::AuthenticationFailed);
+        }
         // The handshake's trust snapshot may be older than an application's
         // consent change. Register the authenticated identity atomically against
         // the current grant *before* pairing/registration side effects or tasks.
@@ -1795,7 +1834,8 @@ impl Host {
         } else {
             Session::new().await?
         };
-        self.serve_session(stream, address, session, true).await
+        self.serve_session(stream, address, session, true, None)
+            .await
     }
 
     /// Serves one client over a signaling stream (a LAN TCP socket, or a
@@ -1808,11 +1848,13 @@ impl Host {
         address: String,
         session: Session,
         pairing: bool,
+        expected_peer: Option<PeerId>,
     ) -> Result<(), TransportError>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        let mut serving = Serving::open(self, stream, address, session, pairing).await?;
+        let mut serving =
+            Serving::open(self, stream, address, session, pairing, expected_peer).await?;
         let session = Arc::clone(&serving.session);
         let revoked = serving.revoked.clone();
         let stop = self.stop.clone();
@@ -3447,6 +3489,70 @@ mod embedded_stream_grant_tests {
         .await
         .expect("signaling timed out");
         (result, host)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_carrier_cannot_be_used_by_another_granted_viewer() {
+        let dir =
+            std::env::temp_dir().join(format!("windowcast-bound-carrier-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let expected = Identity::generate();
+        let other = Identity::generate();
+        let mut trusted = TrustStore::default();
+        trusted.pin(expected.peer_id());
+        trusted.pin(other.peer_id());
+        trusted
+            .save(&dir.join(windowcast_identity::HOST_TRUST_FILE))
+            .unwrap();
+        let control = HostControl::open(&HostConfig {
+            listen: "127.0.0.1:0".into(),
+            pairing: false,
+            data_dir: dir.clone(),
+        })
+        .unwrap();
+        control.set_stream_grants(Some(std::collections::HashMap::from([
+            (expected.peer_id(), StreamGrant::Desktop),
+            (other.peer_id(), StreamGrant::Desktop),
+        ])));
+        let mut host_trust = TrustStore::default();
+        host_trust.pin(control.peer_id());
+
+        for (client, allowed) in [(&other, false), (&expected, true)] {
+            let (host_end, client_end) = conduit::pair();
+            let (host_pipe, client_pipe) = tokio::io::duplex(64 * 1024);
+            let host = tokio::spawn(serve_over_for_peer(
+                host_pipe,
+                "paired carrier".into(),
+                control.clone(),
+                Arc::new(Fixture),
+                host_end,
+                expected.peer_id(),
+            ));
+            let session = Session::over_conduit(client_end).await.unwrap();
+            let result = tokio::time::timeout(
+                WAIT,
+                windowcast_transport::connect(
+                    client_pipe,
+                    session,
+                    client,
+                    ClientCredential::Pinned(&host_trust),
+                ),
+            )
+            .await
+            .expect("signaling timed out");
+            if allowed {
+                let connected = result.expect("expected viewer refused");
+                assert_eq!(windows(&connected.session).await.len(), 3);
+                let _ = connected.session.close().await;
+            } else {
+                assert!(
+                    result.is_err(),
+                    "another granted viewer used the wrong carrier"
+                );
+            }
+            let _ = tokio::time::timeout(WAIT, host).await.expect("host hung");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn windows(session: &Session) -> Vec<WindowInfo> {

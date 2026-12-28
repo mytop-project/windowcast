@@ -87,7 +87,7 @@ pub async fn serve_remote(
             let address = format!("{from} (away)");
             let result = match Session::away(&stun_names).await {
                 Ok(session) => {
-                    host.serve_session(stream, address.clone(), session, false)
+                    host.serve_session(stream, address.clone(), session, false, None)
                         .await
                 }
                 Err(e) => Err(e),
