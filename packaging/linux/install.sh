@@ -282,14 +282,50 @@ if [ "$DESKTOP" = 1 ] && [ -f "$SRC/share/applications/$DESKTOP_ID.desktop" ]; t
     put "$WORK/$DESKTOP_ID.desktop" "$DATA_HOME/applications/$DESKTOP_ID.desktop" 644
 fi
 
+# Remove a file record after removing the exact installed file. Keep directory
+# records so uninstall can still tidy the empty directories we created.
+forget_file() {
+    grep -Fxv "file$TAB$1" "$ENTRIES" >"$WORK/entries.filtered" || [ "$?" = 1 ]
+    mv -f "$WORK/entries.filtered" "$ENTRIES"
+}
+
 # ---- starting at sign-in: the host agent -----------------------------------
 if [ "$AUTOSTART" = 1 ]; then
     if [ -d "${XDG_RUNTIME_DIR:-/nonexistent}/systemd" ] && command -v systemctl >/dev/null 2>&1 && [ -f "$SRC/share/systemd/user/$UNIT" ]; then
         fill_template systemd "$SRC/share/systemd/user/$UNIT" "$WORK/$UNIT"
-        put "$WORK/$UNIT" "$CONFIG_HOME/systemd/user/$UNIT" 644
+        unit_path=$CONFIG_HOME/systemd/user/$UNIT
+        legacy=$CONFIG_HOME/autostart/$NAME-agent.desktop
+        fresh_unit=0
+        if [ ! -e "$unit_path" ] && [ ! -L "$unit_path" ]; then fresh_unit=1; fi
+        put "$WORK/$UNIT" "$unit_path" 644
         systemctl --user daemon-reload || true
-        systemctl --user enable "$UNIT" || warn "could not enable $UNIT; run \`systemctl --user enable $UNIT\` yourself"
-        AUTOSTART_HOW="systemd user unit $UNIT"
+        if systemctl --user enable "$UNIT"; then
+            # Reinstalling on a systemd session must not start a second agent
+            # through the older XDG entry we installed. Never remove an
+            # unrecorded, user-managed entry.
+            if [ -f "$MANIFEST" ] && grep -Fxq "file$TAB$legacy" "$MANIFEST"; then
+                rm -f -- "$legacy"
+                forget_file "$legacy"
+            elif [ -e "$legacy" ] || [ -L "$legacy" ]; then
+                warn "kept the user-managed autostart entry $legacy; check that it does not start a second agent"
+            fi
+            AUTOSTART_HOW="systemd user unit $UNIT"
+        else
+            warn "could not enable $UNIT; keeping the existing sign-in configuration"
+            # Roll back only a new unit; do not remove a previously present
+            # unit on failure.
+            if [ "$fresh_unit" = 1 ]; then
+                systemctl --user disable "$UNIT" >/dev/null 2>&1 || true
+                rm -f -- "$unit_path"
+                forget_file "$unit_path"
+                systemctl --user daemon-reload || true
+            fi
+            if [ -f "$legacy" ]; then
+                AUTOSTART_HOW="autostart entry in $CONFIG_HOME/autostart"
+            else
+                AUTOSTART_HOW=
+            fi
+        fi
     else
         exec_style desktop 1
         agent_exec=$pre$q$esc/windowcast-agent-linux$q
@@ -315,7 +351,13 @@ mv -f "$MANIFEST.new.$$" "$MANIFEST"
 say "Installed $NAME $VERSION for $(id -un):"
 for b in $BINS; do say "  $BIN_DIR/$b"; done
 [ "$DESKTOP" = 0 ] || say "  menu entry under $DATA_HOME"
-[ "$AUTOSTART" = 0 ] || say "  the host agent starts when you sign in ($AUTOSTART_HOW)"
+if [ "$AUTOSTART" = 1 ]; then
+    if [ -n "$AUTOSTART_HOW" ]; then
+        say "  the host agent starts when you sign in ($AUTOSTART_HOW)"
+    else
+        say "  could not enable the host agent at sign-in; see the warning above"
+    fi
+fi
 if [ -n "$replaced" ]; then
     printf 'Replaced files that were already there:\n%s' "$replaced"
 fi

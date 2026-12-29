@@ -5,8 +5,7 @@ Run:  python3 -I packaging/linux/test_install_quoting.py -v
 
 Uses only a synthetic HOME and a fake package of stub scripts; the real
 windowcast binaries, systemd and any device are never touched. A fake
-`systemctl` on PATH just records its arguments. Temp dirs are left in the
-system temp directory (the test deletes nothing).
+`systemctl` on PATH just records its arguments.
 """
 import os
 import shutil
@@ -136,7 +135,9 @@ def key_line(path, key):
 class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = tempfile.mkdtemp(prefix="wc-quote-test-")
+        temp = tempfile.TemporaryDirectory(prefix="wc-quote-test-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.root = temp.name
         cls.pkg = os.path.join(cls.root, "pkg")
         for d in ("bin", "share/applications", "share/systemd/user"):
             os.makedirs(os.path.join(cls.pkg, d))
@@ -153,7 +154,8 @@ class Base(unittest.TestCase):
         os.makedirs(cls.fakebin)
         sc = os.path.join(cls.fakebin, "systemctl")
         with open(sc, "w") as f:
-            f.write('#!/bin/sh\necho "$@" >>"$FAKE_SYSTEMCTL_LOG"\n')
+            f.write('#!/bin/sh\necho "$@" >>"$FAKE_SYSTEMCTL_LOG"\n'
+                    'if [ "$2" = enable ] && [ "${FAIL_ENABLE:-}" = 1 ]; then exit 1; fi\n')
         os.chmod(sc, 0o755)
         cls.n = 0
 
@@ -164,7 +166,8 @@ class Base(unittest.TestCase):
         home = os.path.join(base, home_name)
         os.makedirs(home)
         env = {"HOME": home, "PATH": self.fakebin + ":/usr/bin:/bin",
-               "FAKE_SYSTEMCTL_LOG": os.path.join(base, "systemctl.log")}
+               "FAKE_SYSTEMCTL_LOG": os.path.join(base, "systemctl.log"),
+               "TMPDIR": self.root}
         argv = ["sh", INSTALL, "--from", self.pkg]
         bindir = os.path.join(home, ".local", "bin")
         if prefix_name is not None:
@@ -279,6 +282,60 @@ class SystemdUnit(Base):
                 self.check_exec(parse_systemd_execstart(raw), bindir, "windowcast-agent-linux",
                                 "env" if style == "env" else "plain")
                 self.verify_unit(f)
+
+
+class AutostartTransition(Base):
+    def reinstall_with_systemd(self, home, fail=False):
+        base = os.path.dirname(home)
+        runtime = os.path.join(base, "runtime")
+        os.makedirs(os.path.join(runtime, "systemd"))
+        env = {"HOME": home, "PATH": self.fakebin + ":/usr/bin:/bin",
+               "FAKE_SYSTEMCTL_LOG": os.path.join(base, "systemctl.log"),
+               "XDG_RUNTIME_DIR": runtime, "TMPDIR": self.root,
+               "FAIL_ENABLE": "1" if fail else "0"}
+        result = subprocess.run(["sh", INSTALL, "--from", self.pkg, "--autostart"],
+                                env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_switch_to_systemd_removes_owned_xdg_start(self):
+        home, _, cfg, data = self.install("transition", None, "--autostart")
+        legacy = os.path.join(cfg, "autostart/windowcast-agent.desktop")
+        manifest = os.path.join(data, "windowcast/install-manifest")
+        self.assertTrue(os.path.isfile(legacy))
+        self.reinstall_with_systemd(home)
+        self.assertTrue(os.path.isfile(os.path.join(cfg, "systemd/user/windowcast-agent.service")))
+        self.assertFalse(os.path.exists(legacy))
+        with open(manifest) as f:
+            self.assertNotIn("file\t" + legacy + "\n", f.readlines())
+
+    def test_failed_enable_retains_owned_xdg_start(self):
+        home, _, cfg, _ = self.install("transition-failed", None, "--autostart")
+        legacy = os.path.join(cfg, "autostart/windowcast-agent.desktop")
+        result = self.reinstall_with_systemd(home, fail=True)
+        self.assertTrue(os.path.isfile(legacy))
+        self.assertFalse(os.path.exists(os.path.join(cfg, "systemd/user/windowcast-agent.service")))
+        self.assertIn("could not enable", result.stderr)
+        self.assertIn("autostart entry", result.stdout)
+        self.assertNotIn("systemd user unit", result.stdout)
+
+    def test_failed_enable_without_previous_entry_reports_failure(self):
+        home, _, cfg, _ = self.install("no-previous", None)
+        result = self.reinstall_with_systemd(home, fail=True)
+        self.assertFalse(os.path.exists(os.path.join(cfg, "systemd/user/windowcast-agent.service")))
+        self.assertIn("could not enable the host agent at sign-in", result.stdout)
+        self.assertNotIn("starts when you sign in", result.stdout)
+
+    def test_unowned_xdg_entry_not_removed(self):
+        home, _, cfg, _ = self.install("unowned", None)
+        legacy = os.path.join(cfg, "autostart/windowcast-agent.desktop")
+        os.makedirs(os.path.dirname(legacy))
+        with open(legacy, "w") as f:
+            f.write("user-managed entry")
+        result = self.reinstall_with_systemd(home)
+        self.assertIn("user-managed autostart entry", result.stderr)
+        with open(legacy) as f:
+            self.assertEqual(f.read(), "user-managed entry")
 
 
 class Templates(Base):
