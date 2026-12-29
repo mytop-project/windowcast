@@ -288,7 +288,10 @@ impl Recording {
             loop {
                 match stream.peek().map_err(|e| format!("peek: {e}"))? {
                     PeekResult::Empty => break,
-                    PeekResult::Hole(_) => stream.discard().map_err(|e| format!("discard: {e}"))?,
+                    PeekResult::Hole(bytes) => {
+                        push_hole_silence(&mut samples, bytes)?;
+                        stream.discard().map_err(|e| format!("discard: {e}"))?;
+                    }
                     PeekResult::Data(data) => {
                         samples.extend(
                             data.as_chunks::<2>()
@@ -309,6 +312,22 @@ impl Recording {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// Appends the silence for a Pulse hole of `bytes` (interleaved stereo S16LE,
+/// 4 bytes a frame), so the sample stream keeps the hole's duration. A
+/// trailing partial frame is dropped, never half-filled.
+fn push_hole_silence(samples: &mut Vec<i16>, bytes: usize) -> Result<(), String> {
+    let count = (bytes / 4) * 2;
+    let total = samples
+        .len()
+        .checked_add(count)
+        .ok_or("the audio hole is too large")?;
+    samples
+        .try_reserve(count)
+        .map_err(|_| "no memory for the audio hole".to_string())?;
+    samples.resize(total, 0);
+    Ok(())
 }
 
 pub struct WindowAudio {
@@ -502,6 +521,35 @@ impl AudioSource for DesktopAudio {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod hole_tests {
+    use super::push_hole_silence;
+
+    #[test]
+    fn hole_between_data_keeps_count_and_order() {
+        let mut samples = vec![1, -2, 3, 4];
+        push_hole_silence(&mut samples, 3 * 4).unwrap();
+        samples.extend([5, 6]);
+        assert_eq!(samples, [1, -2, 3, 4, 0, 0, 0, 0, 0, 0, 5, 6]);
+    }
+
+    #[test]
+    fn whole_frame_hole_is_silent_stereo_frame() {
+        let mut samples = Vec::new();
+        push_hole_silence(&mut samples, 4).unwrap();
+        assert_eq!(samples, [0, 0]);
+    }
+
+    #[test]
+    fn partial_frame_is_dropped() {
+        let mut samples = Vec::new();
+        push_hole_silence(&mut samples, 7).unwrap();
+        assert_eq!(samples, [0, 0]);
+        push_hole_silence(&mut samples, 3).unwrap();
+        assert_eq!(samples.len(), 2);
     }
 }
 
