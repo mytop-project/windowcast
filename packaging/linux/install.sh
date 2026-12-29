@@ -227,25 +227,76 @@ replaced=
 for b in $BINS; do put "$SRC/bin/$b" "$BIN_DIR/$b" 755; done
 if [ -f "$SRC/uninstall.sh" ]; then put "$SRC/uninstall.sh" "$STATE_DIR/uninstall.sh" 755; fi
 
-bindir_esc=$(printf '%s' "$BIN_DIR" | sed 's/[\\&|]/\\&/g')
+# The bin directory goes into three kinds of generated entries, each with its
+# own quoting. A path of only plain characters is written as it is.
+plain_path() { case $1 in *[!A-Za-z0-9_./:+@,=-]*) return 1 ;; esac; }
+# Plain characters and spaces: one double-quoted word, nothing to escape.
+spaced_path() { case $1 in *[!A-Za-z0-9_./:+@,=' '-]*) return 1 ;; esac; }
+
+# Desktop Entry Exec=: a double-quoted argument where " ` $ \ take a backslash,
+# then the file's string escaping doubles every backslash; % is a field code.
+desktop_exec_dir() {
+    printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g'
+}
+# systemd ExecStart=: a double-quoted word with C escapes; % and $ are specifiers.
+systemd_exec_dir() {
+    printf '%s' "$1" | sed -e 's/[\\"]/\\&/g' -e 's/%/%%/g' -e 's/\$/$$/g'
+}
+sed_repl() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
+
+# exec_style KIND ALWAYS_QUOTE sets pre, q and esc for BIN_DIR, so that
+# $pre$q$esc/PROGRAM$q starts the command line. KIND is desktop or systemd.
+# Plain paths stay as written (quoted only if ALWAYS_QUOTE is 1); paths with
+# spaces are one quoted word; anything else goes through /usr/bin/env -- (no
+# shell), because GIO and systemd refuse a program whose own path has special
+# characters, while env takes it as an ordinary quoted argument.
+exec_style() {
+    pre=
+    q=
+    esc=$BIN_DIR
+    if plain_path "$BIN_DIR"; then
+        if [ "$2" = 1 ]; then q='"'; fi
+    elif spaced_path "$BIN_DIR"; then
+        q='"'
+    else
+        pre='/usr/bin/env -- '
+        q='"'
+        if [ "$1" = desktop ]; then esc=$(desktop_exec_dir "$BIN_DIR"); else esc=$(systemd_exec_dir "$BIN_DIR"); fi
+    fi
+}
+
+# fill_template KIND SRC DEST: the program path on an Exec=/ExecStart= line is
+# quoted as a whole; the rest is kept as written.
+fill_template() {
+    exec_style "$1" 0
+    esc=$(sed_repl "$esc")
+    # After a command line is filled in, `t` skips the rest of the script for
+    # that line, so the path just written is never substituted a second time.
+    sed -e "s|^\(Exec=\)@BINDIR@/\([A-Za-z0-9_.-]*\)|\1$pre$q$esc/\2$q|" -e t \
+        -e "s|^\(ExecStart=\)@BINDIR@/\([A-Za-z0-9_.-]*\)|\1$pre$q$esc/\2$q|" -e t \
+        -e "s|@BINDIR@|$esc|g" "$2" >"$3"
+}
+
 if [ "$DESKTOP" = 1 ] && [ -f "$SRC/share/applications/$DESKTOP_ID.desktop" ]; then
-    sed "s|@BINDIR@|$bindir_esc|g" "$SRC/share/applications/$DESKTOP_ID.desktop" >"$WORK/$DESKTOP_ID.desktop"
+    fill_template desktop "$SRC/share/applications/$DESKTOP_ID.desktop" "$WORK/$DESKTOP_ID.desktop"
     put "$WORK/$DESKTOP_ID.desktop" "$DATA_HOME/applications/$DESKTOP_ID.desktop" 644
 fi
 
 # ---- starting at sign-in: the host agent -----------------------------------
 if [ "$AUTOSTART" = 1 ]; then
     if [ -d "${XDG_RUNTIME_DIR:-/nonexistent}/systemd" ] && command -v systemctl >/dev/null 2>&1 && [ -f "$SRC/share/systemd/user/$UNIT" ]; then
-        sed "s|@BINDIR@|$bindir_esc|g" "$SRC/share/systemd/user/$UNIT" >"$WORK/$UNIT"
+        fill_template systemd "$SRC/share/systemd/user/$UNIT" "$WORK/$UNIT"
         put "$WORK/$UNIT" "$CONFIG_HOME/systemd/user/$UNIT" 644
         systemctl --user daemon-reload || true
         systemctl --user enable "$UNIT" || warn "could not enable $UNIT; run \`systemctl --user enable $UNIT\` yourself"
         AUTOSTART_HOW="systemd user unit $UNIT"
     else
+        exec_style desktop 1
+        agent_exec=$pre$q$esc/windowcast-agent-linux$q
         {
             printf '[Desktop Entry]\nType=Application\nName=windowcast host agent\n'
             printf 'Comment=Streams the windows of this session to windowcast clients\n'
-            printf 'Exec="%s/windowcast-agent-linux"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n' "$BIN_DIR"
+            printf 'Exec=%s\nTerminal=false\nX-GNOME-Autostart-enabled=true\n' "$agent_exec"
         } >"$WORK/autostart.desktop"
         put "$WORK/autostart.desktop" "$CONFIG_HOME/autostart/$NAME-agent.desktop" 644
         AUTOSTART_HOW="autostart entry in $CONFIG_HOME/autostart"
