@@ -2,24 +2,44 @@ name: Android and Windows builds
 
 on:
   push:
-    branches: [main, "ci/**"]
+    branches: [develop, unstable]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Branch, tag or commit SHA to qualify (defaults to selected ref)"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ inputs.source_ref || github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   android:
+    needs: resolve
     # client-core cross-compiled for both Android ABIs, the Android library
     # (JNI over the C interface, MediaCodec decoding) and the viewer app.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
       - name: Install Rust
@@ -86,6 +106,7 @@ jobs:
             android/viewer/build/outputs/apk/debug/*.apk
 
   windows:
+    needs: resolve
     # The Windows host agent, the reference app and the test host. The
     # agent's test captures a real window with Windows.Graphics.Capture,
     # encodes it with every encoder the runner has, streams it over
@@ -94,6 +115,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
 
       - name: Install Rust

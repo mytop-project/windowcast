@@ -1,23 +1,27 @@
 //! Input from a client reaching a real window through SendInput, and the
 //! clipboard both ways, end to end: a client clicks into the streamed
 //! window, presses A and types "é"; the window's own message handler must
-//! see the click at the right place, the key and both characters. Needs an
+//! see the click at the right place, the key and both characters. A separate
+//! explicitly granted desktop session then decodes a whole monitor and clicks
+//! into the same test window using the advertised display geometry. Needs an
 //! interactive desktop, so it runs where `WINDOWCAST_TEST_ON_SCREEN` is set
 //! (CI) and is skipped elsewhere: it moves the real pointer and types.
 #![cfg(windows)]
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windowcast_agent_windows::{Options, WindowsSource};
+use windowcast_cli_tools::H264Check;
 use windowcast_client::{Client, Event, FramePoll};
-use windowcast_host::HostConfig;
+use windowcast_host::{HostConfig, HostControl, StreamGrant};
 use windowcast_identity::{Identity, TrustStore};
-use windowcast_protocol::{InputEvent, PointerButton, VideoCodec, WindowId};
+use windowcast_protocol::{InputEvent, PointerButton, VideoCodec, WindowId, WindowKind};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -124,6 +128,12 @@ fn a_client_clicks_and_types_into_a_real_window() {
         println!("skipped: moves the real pointer; set WINDOWCAST_TEST_ON_SCREEN to run");
         return;
     }
+    // Match the real native host's coordinate system on scaled displays.
+    let _ = unsafe {
+        windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+    };
     let (window, thread) = open_window();
     std::thread::sleep(Duration::from_millis(500));
 
@@ -150,13 +160,15 @@ fn a_client_clicks_and_types_into_a_real_window() {
         .unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let source = WindowsSource::new(Options::default()).unwrap();
-    runtime.spawn(windowcast_host::serve(
+    let control = HostControl::open(&HostConfig {
+        listen: address.clone(),
+        pairing: false,
+        data_dir: host_dir.clone(),
+    })
+    .unwrap();
+    runtime.spawn(windowcast_host::serve_with(
         listener,
-        HostConfig {
-            listen: address.clone(),
-            pairing: false,
-            data_dir: host_dir.clone(),
-        },
+        Arc::clone(&control),
         Arc::new(source),
     ));
 
@@ -243,6 +255,119 @@ fn a_client_clicks_and_types_into_a_real_window() {
     }
 
     session.stop_window(id).unwrap();
+    drop(session);
+
+    // The embedded host grants a separate desktop session explicitly, rather
+    // than treating the preceding standalone pairing as application consent.
+    control.set_stream_grants(Some(HashMap::from([(client_id, StreamGrant::Desktop)])));
+    let session = client.connect(&address, None).unwrap();
+    let mut rect = RECT::default();
+    let hwnd = HWND(window as usize as *mut core::ffi::c_void);
+    unsafe { GetWindowRect(hwnd, &mut rect) }.unwrap();
+    // Aim at a different point from the first per-window click. Select the
+    // actual advertised display containing that synthetic window point;
+    // its origin need not be (0, 0).
+    let local_x = (rect.right - rect.left) * 3 / 4;
+    let local_y = (rect.bottom - rect.top) / 3;
+    let (screen_x, screen_y) = (rect.left + local_x, rect.top + local_y);
+    session.request_windows().unwrap();
+    let deadline = Instant::now() + WAIT;
+    let display = loop {
+        assert!(
+            Instant::now() < deadline,
+            "no advertised display contains the test window"
+        );
+        let Some(Event::Windows { windows }) = session.next_event(Duration::from_millis(200))
+        else {
+            continue;
+        };
+        if let Some(display) = windows.into_iter().find(|info| {
+            info.kind == WindowKind::Display
+                && info.id.display_index().is_some()
+                && info.width > 1
+                && info.height > 1
+                && info.position.is_some_and(|(left, top)| {
+                    screen_x >= left
+                        && screen_x < left + info.width as i32
+                        && screen_y >= top
+                        && screen_y < top + info.height as i32
+                })
+        }) {
+            break display;
+        }
+    };
+    let display_id = display.id;
+    session
+        .start_window(display_id, &[VideoCodec::H264])
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "the whole-display stream did not start"
+        );
+        match session.next_event(Duration::from_millis(200)) {
+            Some(Event::StreamStarted { window, .. }) if window == display_id.0 => break,
+            Some(Event::StreamRefused { window, reason }) if window == display_id.0 => {
+                panic!("whole-display stream refused: {reason}");
+            }
+            _ => {}
+        }
+    }
+    let mut decoded = H264Check::new().unwrap();
+    for _ in 0..3 {
+        match session.next_frame(display_id, WAIT) {
+            FramePoll::Frame(frame) => decoded.decode(&frame.data).unwrap(),
+            _ => panic!("whole-display frame missing"),
+        }
+        if decoded.pictures > 0 {
+            break;
+        }
+    }
+    let (decoded_width, decoded_height) = decoded.dimensions.expect("no decoded display picture");
+    assert_eq!(
+        (decoded_width, decoded_height),
+        (display.width as usize & !1, display.height as usize & !1)
+    );
+
+    CLICK_X.store(-1, Ordering::SeqCst);
+    CLICK_Y.store(-1, Ordering::SeqCst);
+    let (left, top) = display.position.unwrap();
+    for event in [
+        InputEvent::PointerMove {
+            window: display_id,
+            x: (screen_x - left) as f32 / (display.width - 1) as f32,
+            y: (screen_y - top) as f32 / (display.height - 1) as f32,
+        },
+        InputEvent::PointerButton {
+            window: display_id,
+            button: PointerButton::Left,
+            pressed: true,
+        },
+        InputEvent::PointerButton {
+            window: display_id,
+            button: PointerButton::Left,
+            pressed: false,
+        },
+    ] {
+        session.send_input(event).unwrap();
+    }
+    wait_for("a whole-display click", || {
+        CLICK_X.load(Ordering::SeqCst) >= 0
+    });
+    let (x, y) = (
+        CLICK_X.load(Ordering::SeqCst),
+        CLICK_Y.load(Ordering::SeqCst),
+    );
+    println!("whole display {decoded_width}x{decoded_height} at ({left}, {top}); click arrived at ({x}, {y})");
+    assert!((x - local_x).abs() <= 2 && (y - local_y).abs() <= 2);
+    CHARS.lock().unwrap().clear();
+    session
+        .send_input(InputEvent::Text { text: "D".into() })
+        .unwrap();
+    wait_for("whole-display typing", || !CHARS.lock().unwrap().is_empty());
+    assert_eq!(String::from_utf16_lossy(&CHARS.lock().unwrap()), "D");
+    session.stop_window(display_id).unwrap();
     drop(session);
     drop(client);
     runtime.shutdown_timeout(Duration::from_secs(1));
