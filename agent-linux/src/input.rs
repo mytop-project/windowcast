@@ -27,6 +27,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 use windowcast_protocol::{InputEvent, PointerButton, TouchPhase, WindowId};
 use xkbcommon::xkb;
 
+use crate::geometry;
 use crate::sway::{self, Sway};
 use crate::toplevels;
 
@@ -222,22 +223,17 @@ impl Injector {
 
     /// Moves the pointer to (x, y), 0 to 1 across the window's picture.
     fn move_to(&mut self, window: WindowId, x: f32, y: f32) {
-        let Some(r) = self.rect(window) else {
+        let Some(target) = self.rect(window) else {
             return;
         };
         let Ok(layout) = self.sway.layout() else {
             return;
         };
-        let lx = f64::from(r.x) + f64::from(x.clamp(0.0, 1.0)) * f64::from(r.width - 1);
-        let ly = f64::from(r.y) + f64::from(y.clamp(0.0, 1.0)) * f64::from(r.height - 1);
+        let Some((px, py, width, height)) = geometry::absolute_motion(target, layout, x, y) else {
+            return;
+        };
         let time = self.time();
-        self.pointer.motion_absolute(
-            time,
-            lx.max(0.0) as u32,
-            ly.max(0.0) as u32,
-            layout.width.max(1) as u32,
-            layout.height.max(1) as u32,
-        );
+        self.pointer.motion_absolute(time, px, py, width, height);
         self.pointer.frame();
     }
 

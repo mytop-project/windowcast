@@ -233,6 +233,17 @@ fn a_window_streams_and_takes_input_under_sway() {
         println!("skipped: needs a running sway; set WINDOWCAST_TEST_SWAY to run");
         return;
     }
+    // The second CI pass moves our isolated output entirely left/above the
+    // layout origin. Require that the compositor actually reports it there
+    // before the existing streamed-pointer coordinate assertions below.
+    if std::env::var_os("WINDOWCAST_TEST_NEGATIVE_LAYOUT").is_some() {
+        let mut sway = windowcast_agent_linux::sway::Sway::connect().expect("sway");
+        let displays = sway.displays().expect("sway displays");
+        assert_eq!(displays.len(), 1);
+        let (_, rect) = &displays[0];
+        assert!(rect.x < 0 && rect.y < 0, "output did not move: {rect:?}");
+        assert_eq!(sway.layout().expect("output layout"), *rect);
+    }
     // With a Pulse server (WINDOWCAST_TEST_PULSE), the window plays a tone.
     let pulse = std::env::var_os("WINDOWCAST_TEST_PULSE").is_some();
     if pulse {

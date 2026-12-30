@@ -13,22 +13,16 @@ const RUN_COMMAND: u32 = 0;
 const GET_OUTPUTS: u32 = 3;
 const GET_TREE: u32 = 4;
 
-/// A rectangle on the output layout, in layout pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
+// A rectangle on the output layout, in layout pixels (see `geometry`).
+pub use crate::geometry::Rect;
 
 impl Rect {
     fn from_json(value: &Value) -> Option<Self> {
         Some(Rect {
-            x: value.get("x")?.as_i64()? as i32,
-            y: value.get("y")?.as_i64()? as i32,
-            width: value.get("width")?.as_i64()? as i32,
-            height: value.get("height")?.as_i64()? as i32,
+            x: i32::try_from(value.get("x")?.as_i64()?).ok()?,
+            y: i32::try_from(value.get("y")?.as_i64()?).ok()?,
+            width: i32::try_from(value.get("width")?.as_i64()?).ok()?,
+            height: i32::try_from(value.get("height")?.as_i64()?).ok()?,
         })
     }
 }
@@ -95,14 +89,8 @@ impl Sway {
             .filter(|output| output.get("active").and_then(Value::as_bool) != Some(false))
             .filter_map(|output| Rect::from_json(output.get("rect")?))
             .collect();
-        let right = rects.iter().map(|r| r.x + r.width).max().unwrap_or(0);
-        let bottom = rects.iter().map(|r| r.y + r.height).max().unwrap_or(0);
-        Ok(Rect {
-            x: 0,
-            y: 0,
-            width: right,
-            height: bottom,
-        })
+        crate::geometry::bounding_box(&rects)
+            .ok_or_else(|| std::io::Error::other("sway reports no valid output layout"))
     }
 
     /// The rectangle of each output by name.

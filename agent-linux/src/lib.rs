@@ -14,6 +14,7 @@ pub mod capture;
 pub mod control;
 pub mod display;
 pub mod gamepad;
+mod geometry;
 pub mod input;
 mod kde;
 pub mod microphone;

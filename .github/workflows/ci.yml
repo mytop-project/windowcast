@@ -248,6 +248,12 @@ jobs:
           HOME=/tmp/pulsehome pulseaudio --daemonize --exit-idle-time=-1             --log-target=file:/tmp/pulse.log || { cat /tmp/pulse.log; exit 1; }
           export PULSE_COOKIE=/tmp/pulsehome/.config/pulse/cookie
           WINDOWCAST_TEST_SWAY=1 WINDOWCAST_TEST_PULSE=1 cargo test -p windowcast-agent-linux -- --nocapture
+          # The same real stream/input fixture after moving the isolated
+          # output left and above the layout origin. No synthetic desktop
+          # input or coordinate assertion is skipped in this pass.
+          swaymsg 'output HEADLESS-1 position -1280 -720'
+          WINDOWCAST_TEST_SWAY=1 WINDOWCAST_TEST_NEGATIVE_LAYOUT=1 cargo test -p windowcast-agent-linux --test sway -- --nocapture
+          swaymsg 'output HEADLESS-1 position 0 0'
           # Stock Moonlight (Arch's moonlight-qt) pairs with our GameStream
           # host and lists its apps. Its own HOME, and no mDNS, so it sees
           # only the test host.
