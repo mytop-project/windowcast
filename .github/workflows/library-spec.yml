@@ -11,6 +11,6 @@ permissions:
 
 jobs:
   spec:
-    uses: mytop-project/oniidroid-platforms/.github/workflows/library-spec.yml@e9efbc46ef54a159d335176daeb07a8259d843c3
+    uses: mytop-project/oniidroid-platforms/.github/workflows/library-spec.yml@fbceef75b03c28093520d49d03de31213883eb3b
     with:
-      platforms-ref: e9efbc46ef54a159d335176daeb07a8259d843c3
+      platforms-ref: fbceef75b03c28093520d49d03de31213883eb3b

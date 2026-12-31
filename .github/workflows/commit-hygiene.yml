@@ -1,7 +1,8 @@
 name: Commit hygiene
 
 # The rule lives once, in mytop-project/oniidroid-platforms, and is pinned by commit
-# (mytop-project/tracker#199).
+# (mytop-project/tracker#199). It lists AI-authored commits for the owner's later squash
+# instead of failing, while he allows them (December 2026).
 on:
   push:
   pull_request:
@@ -12,4 +13,4 @@ permissions:
 
 jobs:
   hygiene:
-    uses: mytop-project/oniidroid-platforms/.github/workflows/commit-hygiene.yml@0d931db42f484004b9ca7438500b725f60f2e3fc
+    uses: mytop-project/oniidroid-platforms/.github/workflows/commit-hygiene.yml@2f79446caab655a243998d02aca2b93822615c7d
