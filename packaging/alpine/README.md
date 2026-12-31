@@ -25,6 +25,16 @@ from that repository and record its signed digest. Never install the CI
 public key as a system trust anchor. Bump pkgrel for a changed build on
 the same upstream version. Edge dependencies float, see installed.txt.
 
+## Required repositories
+
+Building and installing need the official Alpine Edge `main` and `community`
+repositories (`pulseaudio-utils` is in `community`). Only the disposable CI
+containers enable `community`, in the workflow's `docker run` commands.
+`build.sh` and `smoke.sh` never change repository configuration. Local users
+must enable the official community repository themselves, for example by
+adding the same mirror's `/edge/community` line to `/etc/apk/repositories`.
+Nothing is published.
+
 ## Guest app windows
 
 Run `windowcast-viewer --guest-windows HOST:PORT` as the paired desktop user.
@@ -55,8 +65,9 @@ grant. Each change is printed as one JSON line:
   `pacat`; the picture goes on). Sound plays through `pacat` on the user's
   PulseAudio or PipeWire-Pulse default sink, started on the first packet.
   The APK, .deb and .rpm all depend on `pulseaudio-utils`, which provides
-  `pacat` (the Alpine package name is the one this APKBUILD uses; it has not
-  been checked against the Alpine index from here). When `--audio` is given
+  `pacat`. On Alpine Edge it is in the official `community` repository
+  (`cmd:pacat`), so installing the APK needs the matching official Edge
+  `community` repository enabled alongside `main`. When `--audio` is given
   and no executable `pacat` is on `PATH`, the viewer reports audio `failed`
   at once instead of `waiting`. The .deb and .rpm also install the same
   `windowcast-viewer` entry point to `/usr/bin`.

@@ -33,6 +33,7 @@ static_checks() {
     for w in "$here/windowcast-viewer" "$root/packaging/alpine/windowcast-viewer"; do
         sh -n "$w" || fail "$w is not valid sh"
         grep -q -- '--guest-windows|--guest-window)' "$w" || fail "$w lacks the guest branch"
+        # shellcheck disable=SC2016 # $1 and $2 are literal text to find in the wrapper, not expansions
         grep -q -- '--connect "\$1" --stream "\$2"' "$w" || fail "$w lacks the legacy launch"
     done
     ok "packaging sources: viewer entry point and pulseaudio-utils in deb, rpm and apk"
