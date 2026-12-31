@@ -91,7 +91,9 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           # The test program names the shared library, with no copy of its code inside.
-          bin=$(find target/debug/deps -maxdepth 1 -type f -executable -name 'onii_windowcast_rs-*' | head -n1)
+          bin=$(cargo test --locked --no-run --message-format=json -p onii-windowcast-rs \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable')
+          test -n "$bin"
           readelf -d "$bin" | grep -F "Shared library: [libonii-windowcast.so.$ABI]"
           if nm "$bin" | grep -q ' T onii_wc_'; then
             echo "::error::the wrapper's test program carries its own copy of the library"
