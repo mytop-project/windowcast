@@ -101,6 +101,13 @@ sealed interface Event {
     data class Clipboard(val text: String) : Event
 
     /**
+     * Run the motors of the controller this client sends as [pad] (protocol 18): [strong] is the heavy
+     * motor and [weak] the light one, 0 to 65535, for [durationMs] or until the next rumble for that
+     * pad; both 0 stops. Only sent for pads this client drives.
+     */
+    data class GamepadRumble(val pad: Int, val strong: Int, val weak: Int, val durationMs: Int) : Event
+
+    /**
      * What a window's stream is sent at now and the network the host sees (adaptive quality,
      * mytop-project/tracker#114): on every change and every few seconds.
      */
@@ -169,6 +176,12 @@ sealed interface Event {
                     o.getLong("shape"),
                 )
                 "clipboard" -> Clipboard(o.getString("text"))
+                "gamepad_rumble" -> GamepadRumble(
+                    o.getInt("pad"),
+                    o.getInt("strong"),
+                    o.getInt("weak"),
+                    o.getInt("duration_ms"),
+                )
                 "stream_quality" -> o.getJSONObject("quality").let { q ->
                     StreamQuality(
                         o.getLong("window"),

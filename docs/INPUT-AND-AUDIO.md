@@ -37,7 +37,7 @@ was compiled or run on the workstation (no Rust toolchain); see "Evidence".
 | Relative mouse | **Missing.** No relative-motion event; games that capture the pointer need one. |
 | Keyboard | Built: evdev keycodes plus `Text` for IME. Layout handling is a US keymap on Linux (`input.rs`). |
 | Touch | Built: `Touch` with phases. |
-| Gamepad | Built: Xbox layout, four pads, `GamepadGone`. No rumble/haptics back to the client. |
+| Gamepad | Built: Xbox layout, four pads, `GamepadGone`. Rumble comes back to the client (`GamepadRumble`, protocol 18) from Linux uinput pads and Windows ViGEm pads, two motors, at most 2 s per message and renewed while held; only for pads the client itself sent, and stopped when the pad goes, input is revoked or the session ends. Played by the Windows viewer (XInput) and the Android viewer (vibrator); not yet on physical controllers in testing. |
 | Clipboard | Text only, both ways, up to `MAX_CLIPBOARD_BYTES` (60 KiB). Windows hosts; Linux hosts through the compositor's data-control protocol when sharing is turned on. No images or files (files have their own `host-core/src/files.rs`). |
 | Whole desktop | **Not built**: `StreamTarget::Desktop` is refused ("not supported by this host"). Capture is the `windowcast` session's work (`agent-linux`); the protocol-side authorization is in "Authorization" below. |
 

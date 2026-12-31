@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped on any incompatible change to the message shapes below. A peer
 /// that receives a mismatched version should refuse the session rather
 /// than guess at how to interpret an unknown wire format.
-pub const PROTOCOL_VERSION: u16 = 17;
+pub const PROTOCOL_VERSION: u16 = 18;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WindowId(pub u64);
@@ -603,7 +603,27 @@ pub enum ControlMessage {
     /// application launches on the host. Authorized by the host separately
     /// from streaming windows, because a shell is far more than a picture.
     Command(command::CommandMessage),
+
+    /// Host to client: a game on the host set the motors of the virtual pad
+    /// `pad` that this session's client drives (the pad it plugged in with
+    /// [`InputEvent::Gamepad`]). `strong` is the heavy, low-frequency motor
+    /// and `weak` the light one, 0 to 65535 each; both 0 stops. The client
+    /// runs them for `duration_ms` (at most [`MAX_RUMBLE_MS`]) or until the
+    /// next message for that pad, and stops them when the pad goes, the
+    /// stream stops taking input or the session ends. A client whose
+    /// controller cannot rumble ignores it.
+    GamepadRumble {
+        pad: u8,
+        strong: u16,
+        weak: u16,
+        duration_ms: u16,
+    },
 }
+
+/// The longest a [`ControlMessage::GamepadRumble`] runs. A game that holds
+/// its motors on longer is renewed by the host before this runs out, so a
+/// pad never keeps rumbling for long after the host has gone.
+pub const MAX_RUMBLE_MS: u16 = 2_000;
 
 /// The state of the host computer as a whole, beside its windows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -831,6 +851,18 @@ mod tests {
             position: None,
             content: ContentHint::Text,
         }]);
+        let bytes = encode(&msg).unwrap();
+        assert_eq!(decode(&bytes).unwrap(), msg);
+    }
+
+    #[test]
+    fn round_trips_a_rumble() {
+        let msg = ControlMessage::GamepadRumble {
+            pad: 3,
+            strong: u16::MAX,
+            weak: 1,
+            duration_ms: MAX_RUMBLE_MS,
+        };
         let bytes = encode(&msg).unwrap();
         assert_eq!(decode(&bytes).unwrap(), msg);
     }

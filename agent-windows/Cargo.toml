@@ -28,7 +28,8 @@ windowcast-secure-helper = { path = "../windowcast-secure-helper" }
 windows-core = "0.62"
 # Virtual Xbox 360 pads through the ViGEmBus driver (which Parsec and
 # others install).
-vigem-client = "0.1"
+# With the X360 target's notifications: a game's rumble on the pad.
+vigem-client = { version = "0.1", features = ["unstable_xtarget_notification"] }
 windows = { version = "0.62", features = [
     "Foundation",
     "Graphics",

@@ -1,5 +1,8 @@
 package dev.windowcast
 
+import android.os.Build
+import android.os.CombinedVibration
+import android.os.VibrationEffect
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -10,6 +13,11 @@ import kotlin.math.roundToInt
  * to four), and sends each change through [send].
  */
 class Gamepads(private val send: (Input) -> Unit) {
+    companion object {
+        /** The longest one rumble runs, as the protocol bounds it. */
+        const val MAX_RUMBLE_MS = 2000
+    }
+
     private val pads = LinkedHashMap<Int, Int>() // device id to pad number
     private val states = HashMap<Int, GamepadState>()
 
@@ -58,12 +66,59 @@ class Gamepads(private val send: (Input) -> Unit) {
         return true
     }
 
-    /** Tells the host every pad is gone (the stream ended). */
+    /** Tells the host every pad is gone (the stream ended), and stops every controller's motors. */
     fun releaseAll() {
-        for (pad in pads.values) send(Input.gamepadGone(pad))
+        for (pad in pads.values) {
+            rumble(pad, 0, 0, 0)
+            send(Input.gamepadGone(pad))
+        }
         pads.clear()
         states.clear()
     }
+
+    /**
+     * Runs the motors of the controller sent as [pad] ([Event.GamepadRumble]); both strengths 0
+     * stops them. Returns false, and does nothing, when no controller is that pad or it has no
+     * motor this app can drive: a controller that cannot rumble is simply left still.
+     */
+    fun rumble(pad: Int, strong: Int, weak: Int, durationMs: Int): Boolean {
+        val deviceId = pads.entries.firstOrNull { it.value == pad }?.key ?: return false
+        val device = InputDevice.getDevice(deviceId) ?: return false
+        val stop = strong <= 0 && weak <= 0
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = device.vibratorManager
+                val ids = manager.vibratorIds
+                if (ids.isEmpty()) return false
+                if (stop) {
+                    manager.cancel()
+                    return true
+                }
+                val duration = durationMs.coerceIn(1, MAX_RUMBLE_MS).toLong()
+                val combined = CombinedVibration.startParallel()
+                val levels = if (ids.size >= 2) listOf(strong, weak) else listOf(maxOf(strong, weak))
+                ids.zip(levels).forEach { (id, level) ->
+                    if (level > 0) combined.addVibrator(id, VibrationEffect.createOneShot(duration, amplitude(level)))
+                }
+                manager.vibrate(combined.combine())
+            } else {
+                @Suppress("DEPRECATION")
+                val vibrator = device.vibrator
+                if (!vibrator.hasVibrator()) return false
+                if (stop) {
+                    vibrator.cancel()
+                    return true
+                }
+                val duration = durationMs.coerceIn(1, MAX_RUMBLE_MS).toLong()
+                vibrator.vibrate(VibrationEffect.createOneShot(duration, amplitude(maxOf(strong, weak))))
+            }
+            true
+        } catch (e: RuntimeException) {
+            false
+        }
+    }
+
+    private fun amplitude(level: Int) = (level.coerceIn(0, 65535) * 255 / 65535).coerceIn(1, 255)
 
     private fun update(pad: Int, state: GamepadState) {
         if (states[pad] != state) {

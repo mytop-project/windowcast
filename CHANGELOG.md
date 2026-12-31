@@ -12,8 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cli-tools/tests/guest.rs`: synthetic loopback checks of granted tone audio and input scoping, revocation, denial, host-refused input and a host with another identity.
 - `windowcast-agent-macos`, the macOS host agent (macOS 13 or later): it lists the shareable windows and streams one at a time through ScreenCaptureKit, with its application's sound, encoded with OpenH264. It lists and captures nothing until the Mac gives it the Screen Recording permission, and takes no input yet. CI builds and tests it on a hosted Mac; a capture on a real Mac is still to be done.
 - The Linux host shares the clipboard's text through the compositor's data-control protocol (`ext-data-control-v1`, or `zwlr-data-control-v1`) when its owner turns it on (`--share-clipboard`, or the app's "Share the clipboard"); off, it never touches the clipboard. Selections without text, or with more than 60 KiB, are not shared.
+- Rumble back to the client's gamepads (protocol 18, `ControlMessage::GamepadRumble`): a game's force feedback on a Linux uinput pad (FF_RUMBLE only; other effects are refused) or a Windows ViGEm pad goes back to the client that owns that pad, two motors, bounded to 2 s per message and renewed while held. The Windows viewer plays it through XInput and the Android viewer through the pad's vibrator. Pads the client never sent, or that are gone, get nothing.
 
 ### Changed
+- `PROTOCOL_VERSION` is 18: hosts and viewers must update together, as must apps that embed either (Droidtop Agent, OniiDroid, Pythia).
 - Clipboard text over `MAX_CLIPBOARD_BYTES` (60 KiB) is no longer sent or written either way, and a session stops sharing the clipboard the moment its consent is taken back.
 
 ## [0.40.1] - 2026-12-12

@@ -26,7 +26,7 @@ belongs in the library, not in `MainActivity`.
 | Fit a picture, size and place a floating window or popup | `Letterbox.fit`, `WindowLayout.floatingSize`, `WindowLayout.againstOwner` (plain Kotlin; the client draws the result) |
 | Show a started stream | `WindowRenderers.create(session, event, window, holder)`: RDP pictures or decoded video by the stream's backend, one progress shape |
 | Touch and keys as input | `InputAdapter.touches(window, view, event)` and `InputAdapter.key(event)` (the rules are plain Kotlin and tested) |
-| Input, clipboard, audio, gamepads, terminal | `send`, `setClipboard`, `AudioPlayer`, `Microphone`, `Gamepads`, `openTerminal` |
+| Input, clipboard, audio, gamepads, terminal | `send`, `setClipboard`, `AudioPlayer`, `Microphone`, `Gamepads`, `openTerminal`; a host's rumble arrives as `SessionListener.onGamepadRumble` (does nothing unless overridden) for `Gamepads.rumble` to play |
 
 Discovery of hosts (finding a computer to connect to) is not here yet: droidtop's paired computers
 already know their addresses, and the directory and LAN discovery are mytop-project/tracker#113.

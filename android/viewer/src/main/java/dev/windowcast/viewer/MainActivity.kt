@@ -542,6 +542,10 @@ class MainActivity : Activity() {
                 main.post { showWindows(windows) }
             }
 
+            override fun onGamepadRumble(event: Event.GamepadRumble) {
+                main.post { gamepads.rumble(event.pad, event.strong, event.weak, event.durationMs) }
+            }
+
             override fun onStreamStarted(event: Event.StreamStarted) {
                 main.post {
                     // The window being watched, or one it owns that the

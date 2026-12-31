@@ -721,6 +721,18 @@ pub enum Event {
     Clipboard {
         text: String,
     },
+    /// Run this client's pad `pad`'s motors (the controller it sends as
+    /// that pad): `strong` the heavy one, `weak` the light one, 0 to 65535,
+    /// for `duration_ms` or until the next rumble for that pad; both 0
+    /// stops. A client stops its pads' motors itself when the pad goes,
+    /// input stops or the session ends. Only sent for pads this client has
+    /// sent the host.
+    GamepadRumble {
+        pad: u8,
+        strong: u16,
+        weak: u16,
+        duration_ms: u16,
+    },
     /// The answer to [`ClientSession::request_ssh_certificate`]: an
     /// OpenSSH certificate line, or why there is none.
     SshCertificate {
@@ -790,6 +802,9 @@ struct WindowSlot {
 struct Shared {
     events: Mutex<Receiver<Event>>,
     remote_input_blocked: AtomicBool,
+    /// The pads this client has sent the host (bit per pad) and not taken
+    /// back: rumble for any other pad is not this client's.
+    pads_sent: std::sync::atomic::AtomicU8,
     slots: Mutex<HashMap<WindowId, Arc<WindowSlot>>>,
     /// Each window's sound, from its audio track's arrival to its end.
     audio: Mutex<HashMap<WindowId, Arc<Mutex<Receiver<AudioPacket>>>>>,
@@ -1042,6 +1057,7 @@ impl ClientSession {
         let (event_tx, event_rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             remote_input_blocked: AtomicBool::new(false),
+            pads_sent: std::sync::atomic::AtomicU8::new(0),
             events: Mutex::new(event_rx),
             slots: Mutex::new(HashMap::new()),
             audio: Mutex::new(HashMap::new()),
@@ -1523,6 +1539,17 @@ impl ClientSession {
     pub fn send_input(&self, event: InputEvent) -> Result<(), ClientError> {
         if self.shared.remote_input_blocked.load(Ordering::Relaxed) {
             return Ok(());
+        }
+        match &event {
+            InputEvent::Gamepad { pad, .. } if *pad < 8 => {
+                self.shared.pads_sent.fetch_or(1 << pad, Ordering::Relaxed);
+            }
+            InputEvent::GamepadGone { pad } if *pad < 8 => {
+                self.shared
+                    .pads_sent
+                    .fetch_and(!(1 << pad), Ordering::Relaxed);
+            }
+            _ => {}
         }
         self.send(ControlMessage::Input(event))
     }
@@ -2193,6 +2220,30 @@ async fn pump_events(
                     continue;
                 }
                 Event::Clipboard { text }
+            }
+            ControlMessage::GamepadRumble {
+                pad,
+                strong,
+                weak,
+                duration_ms,
+            } => {
+                // Only for a pad this client drives, and never longer than
+                // the protocol allows, whatever the host sent.
+                let sent = shared.pads_sent.load(Ordering::Relaxed);
+                if pad >= 8 || sent & (1 << pad) == 0 {
+                    continue;
+                }
+                let stop = strong == 0 && weak == 0;
+                Event::GamepadRumble {
+                    pad,
+                    strong,
+                    weak,
+                    duration_ms: if stop {
+                        0
+                    } else {
+                        duration_ms.clamp(1, windowcast_protocol::MAX_RUMBLE_MS)
+                    },
+                }
             }
             ControlMessage::SshCertificateResponse(answer) => match answer {
                 Ok(certificate) => Event::SshCertificate {

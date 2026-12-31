@@ -67,7 +67,7 @@ windowcast is early. The identity, pairing and protocol pieces are real and test
 
 Clients: the Windows client decodes with Media Foundation and sends pointer and keys back. The Android library and viewer decode with MediaCodec.
 
-Not done: a capture test on a real Mac and input on macOS hosts, rumble back to a client's pads, gamepads from the Windows client, GPU encoding on Linux, and a microphone from the Linux client. The Android library builds in CI for arm64-v8a and x86_64 but has not yet been run on a device.
+Not done: a capture test on a real Mac and input on macOS hosts, rumble tested on physical controllers, GPU encoding on Linux, and a microphone from the Linux client. The Android library builds in CI for arm64-v8a and x86_64 but has not yet been run on a device.
 
 The full crate-by-crate list is in [docs/OVERVIEW.md](docs/OVERVIEW.md), and the backend design is in [docs/BACKENDS.md](docs/BACKENDS.md).
 

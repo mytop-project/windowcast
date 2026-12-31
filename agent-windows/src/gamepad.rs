@@ -3,17 +3,30 @@
 //! DirectInput, Raw Input and Steam) like a wired pad. Windows has no
 //! virtual gamepads of its own; ViGEmBus is the driver Parsec and others
 //! install, and without it the host has no pads and says so.
+//!
+//! A game's rumble on a pad (XInputSetState) comes back through the bus's
+//! notifications and is reported for the client ([`GamepadSink::feedback`]).
 
 use std::rc::Rc;
+use std::thread::JoinHandle;
 
 use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
-use windowcast_host::gamepad::{GamepadSink, MAX_PADS};
+use windowcast_host::gamepad::{GamepadSink, Rumble, RumbleOut, MAX_PADS};
 use windowcast_protocol::GamepadState;
 
 /// One session's pads, sharing one connection to the bus.
 pub struct WindowsPads {
     client: Rc<Client>,
     pads: [Option<Xbox360Wired<Rc<Client>>>; MAX_PADS as usize],
+    rumble: Option<RumbleOut>,
+    /// Each pad's notification thread, which ends when its pad is unplugged.
+    listeners: [Option<JoinHandle<()>>; MAX_PADS as usize],
+}
+
+/// XInput's motor speeds (0 to 255 on the bus) as windowcast's (0 to
+/// 65535): the large motor is the heavy one.
+pub fn motors(large: u8, small: u8) -> (u16, u16) {
+    (u16::from(large) * 257, u16::from(small) * 257)
 }
 
 impl WindowsPads {
@@ -27,6 +40,8 @@ impl WindowsPads {
         Ok(WindowsPads {
             client: Rc::new(client),
             pads: Default::default(),
+            rumble: None,
+            listeners: Default::default(),
         })
     }
 
@@ -68,7 +83,33 @@ impl GamepadSink for WindowsPads {
         };
         if slot.is_none() {
             match plug_in(&self.client) {
-                Ok(target) => *slot = Some(target),
+                Ok(mut target) => {
+                    if let Some(out) = self.rumble.clone() {
+                        match target.request_notification() {
+                            Ok(notification) => {
+                                let mut last = None;
+                                self.listeners[usize::from(pad)] =
+                                    Some(notification.spawn_thread(move |_, seen| {
+                                        let speeds = motors(seen.large_motor, seen.small_motor);
+                                        // The LED number comes the same way:
+                                        // only a change of motors is rumble.
+                                        if last != Some(speeds) {
+                                            last = Some(speeds);
+                                            out.send(Rumble {
+                                                pad,
+                                                strong: speeds.0,
+                                                weak: speeds.1,
+                                                // XInput holds until changed.
+                                                duration_ms: 0,
+                                            });
+                                        }
+                                    }));
+                            }
+                            Err(e) => eprintln!("gamepad {} rumble: {e}", pad + 1),
+                        }
+                    }
+                    *slot = Some(target);
+                }
                 Err(e) => {
                     eprintln!("gamepad {}: {e}", pad + 1);
                     return;
@@ -84,8 +125,27 @@ impl GamepadSink for WindowsPads {
 
     fn remove(&mut self, pad: u8) {
         if let Some(slot) = self.pads.get_mut(usize::from(pad)) {
-            // Dropping the target unplugs it.
+            // Dropping the target unplugs it, which ends its notifications.
             slot.take();
+        }
+        if let Some(listener) = self
+            .listeners
+            .get_mut(usize::from(pad))
+            .and_then(Option::take)
+        {
+            let _ = listener.join();
+        }
+    }
+
+    fn feedback(&mut self, out: RumbleOut) {
+        self.rumble = Some(out);
+    }
+}
+
+impl Drop for WindowsPads {
+    fn drop(&mut self) {
+        for pad in 0..MAX_PADS {
+            self.remove(pad);
         }
     }
 }
@@ -94,6 +154,13 @@ impl GamepadSink for WindowsPads {
 mod tests {
     use super::*;
     use windowcast_protocol::GamepadButtons;
+
+    #[test]
+    fn xinput_motor_speeds_cover_the_whole_range() {
+        assert_eq!(motors(0, 0), (0, 0));
+        assert_eq!(motors(255, 1), (65535, 257));
+        assert_eq!(motors(128, 255), (32896, 65535));
+    }
 
     #[test]
     fn the_state_is_the_xinput_report() {

@@ -22,7 +22,9 @@ Droidtop build with both Windows host packages and check granted-window
 video with the Linux Agent package. Verify that an older peer reports a
 version mismatch where supported by the updated side. For protocol 17,
 Windows remote play should keep input working and Linux granted-window
-sharing should explain that remote input is unavailable.
+sharing should explain that remote input is unavailable. Protocol 18 adds
+rumble back to the client's pads (`GamepadRumble`): a host and its viewers
+must both be on 18.
 
 ## The contract
 

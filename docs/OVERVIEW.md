@@ -77,7 +77,7 @@ clears; the host's settings and the client's per-window limits (bitrate,
 frame rate, height; per app in the reference app) are ceilings it never
 goes above. Both ends show what a stream is sent at, its loss and the round
 trip.
-What's **not** done yet: a capture test on a real Mac and input on macOS hosts, rumble back to the client's pads,
+What's **not** done yet: a capture test on a real Mac and input on macOS hosts, rumble tested on physical controllers,
 sending gamepads from the Windows client, GPU encoding
 on Linux, the microphone from the Linux client, and every backend
 except the native and desktop ones (their seam is in place: see

@@ -661,6 +661,12 @@ impl ClientRole {
                     self.log(format!("no private session: {reason}"));
                 }
                 Event::Clipboard { text } => state.clipboard = Some(text),
+                Event::GamepadRumble {
+                    pad,
+                    strong,
+                    weak,
+                    duration_ms,
+                } => windowcast_client_windows::gamepad::rumble(pad, strong, weak, duration_ms),
                 Event::Compatibility {
                     window,
                     described,
@@ -675,6 +681,7 @@ impl ClientRole {
                     }
                 }
                 Event::Closed => {
+                    windowcast_client_windows::gamepad::stop_rumble();
                     state.session = None;
                     state.host_locked = false;
                     state.remote_input_blocked = false;

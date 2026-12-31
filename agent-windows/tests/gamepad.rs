@@ -73,3 +73,46 @@ fn a_pad_reads_back_through_xinput() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// A game's XInputSetState on the virtual pad comes back as rumble for the
+/// client, and stops when the game stops it. Plugs a pad in (device
+/// sounds), so only with WINDOWCAST_TEST_VIGEM.
+#[test]
+fn a_games_rumble_comes_back_for_the_client() {
+    use windowcast_host::gamepad::{Rumble, RumbleOut};
+    use windows::Win32::UI::Input::XboxController::{XInputSetState, XINPUT_VIBRATION};
+
+    if std::env::var_os("WINDOWCAST_TEST_VIGEM").is_none() {
+        println!("skipped: plugs in a pad (device sounds); set WINDOWCAST_TEST_VIGEM to run");
+        return;
+    }
+    let mut pads = WindowsPads::open().unwrap();
+    let out = RumbleOut::new();
+    out.set_plugged(1, true);
+    pads.feedback(out.clone());
+    pads.set(1, &GamepadState::default());
+    let slot = pads.user_index(1).expect("the pad has no XInput slot");
+    let next = |what: &str| -> Rumble {
+        let start = Instant::now();
+        loop {
+            if let Some(rumble) = out.take().pop() {
+                return rumble;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "no {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let set = |left: u16, right: u16| {
+        let vibration = XINPUT_VIBRATION {
+            wLeftMotorSpeed: left,
+            wRightMotorSpeed: right,
+        };
+        assert_eq!(unsafe { XInputSetState(slot, &vibration) }, 0);
+    };
+    set(65535, 32896);
+    let rumble = next("rumble");
+    assert_eq!((rumble.pad, rumble.strong, rumble.weak), (1, 65535, 32896));
+    set(0, 0);
+    assert_eq!(next("stop"), Rumble::stop(1));
+    pads.remove(1);
+}

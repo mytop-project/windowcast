@@ -29,7 +29,7 @@ pub mod cursor;
 #[cfg(windows)]
 mod decoder;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod gamepad;
+pub mod gamepad;
 #[cfg(windows)]
 mod microphone;
 #[cfg(windows)]

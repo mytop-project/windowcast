@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use windowcast_cli_tools::testpattern::{TestPatternSource, HEIGHT, WIDTH, WINDOW};
 use windowcast_client::{Client, ClientSession, Event, FramePoll};
-use windowcast_host::gamepad::GamepadSink;
+use windowcast_host::gamepad::{GamepadSink, Rumble, RumbleOut, MAX_RUMBLE_MS};
 use windowcast_host::{FrameSource, HostConfig, HostControl, WindowSource, MAX_CLIPBOARD_BYTES};
 use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{
@@ -31,6 +31,8 @@ struct Recorder {
     /// How often the host asked for its clipboard.
     clipboard_polls: Mutex<usize>,
     pads: Mutex<Vec<PadEvent>>,
+    /// Where the pads' rumble goes back to the session.
+    rumble: Mutex<Option<RumbleOut>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +51,9 @@ impl GamepadSink for Pads {
     }
     fn remove(&mut self, pad: u8) {
         self.0.pads.lock().unwrap().push(PadEvent::Removed(pad));
+    }
+    fn feedback(&mut self, out: RumbleOut) {
+        *self.0.rumble.lock().unwrap() = Some(out);
     }
 }
 
@@ -257,6 +262,93 @@ fn input_clipboard_and_resize_go_through() {
         ]
     );
     assert_eq!(recorder.inputs.lock().unwrap().len(), sent.len());
+
+    // Rumble back to the client: only for a pad it drives, bounded, renewed
+    // while the game holds it, and gone with the pad.
+    let out = recorder
+        .rumble
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("no rumble sink");
+    session
+        .send_input(InputEvent::Gamepad { pad: 0, state: pad })
+        .unwrap();
+    wait_for("pad 0", || {
+        recorder
+            .pads
+            .lock()
+            .unwrap()
+            .contains(&PadEvent::Set(0, pad))
+    });
+    let rumble = |event: &Event| matches!(event, Event::GamepadRumble { .. });
+    // Pad 2 was never sent: dropped. Then a timed effect on pad 0.
+    out.send(Rumble {
+        pad: 2,
+        strong: 1,
+        weak: 1,
+        duration_ms: 100,
+    });
+    out.send(Rumble {
+        pad: 0,
+        strong: 40000,
+        weak: 1000,
+        duration_ms: 250,
+    });
+    assert_eq!(
+        next_event(&session, rumble),
+        Event::GamepadRumble {
+            pad: 0,
+            strong: 40000,
+            weak: 1000,
+            duration_ms: 250
+        }
+    );
+    // Held ("until changed"): sent bounded, then sent again before it runs out.
+    out.send(Rumble {
+        pad: 0,
+        strong: 65535,
+        weak: 65535,
+        duration_ms: 0,
+    });
+    let held = Event::GamepadRumble {
+        pad: 0,
+        strong: 65535,
+        weak: 65535,
+        duration_ms: MAX_RUMBLE_MS,
+    };
+    assert_eq!(next_event(&session, rumble), held);
+    let started = Instant::now();
+    assert_eq!(next_event(&session, rumble), held);
+    assert!(started.elapsed() < Duration::from_millis(u64::from(MAX_RUMBLE_MS)));
+    out.send(Rumble::stop(0));
+    assert_eq!(
+        next_event(&session, rumble),
+        Event::GamepadRumble {
+            pad: 0,
+            strong: 0,
+            weak: 0,
+            duration_ms: 0
+        }
+    );
+    session
+        .send_input(InputEvent::GamepadGone { pad: 0 })
+        .unwrap();
+    wait_for("pad 0 gone", || {
+        recorder.pads.lock().unwrap().last() == Some(&PadEvent::Removed(0))
+    });
+    out.send(Rumble {
+        pad: 0,
+        strong: 40000,
+        weak: 0,
+        duration_ms: 250,
+    });
+    let quiet = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < quiet {
+        if let Some(event) = session.next_event(Duration::from_millis(100)) {
+            assert!(!rumble(&event), "rumble for a pad that is gone: {event:?}");
+        }
+    }
 
     // Client to host.
     session.set_clipboard("from the client").unwrap();

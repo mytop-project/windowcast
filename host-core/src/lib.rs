@@ -1401,6 +1401,13 @@ impl<'a> Serving<'a> {
                 Arc::clone(&input.revoked),
             ))));
         }
+        // Rumble back to the controller behind each of the session's
+        // pads (protocol 18), until its input is revoked or it ends.
+        tasks.push(AbortOnDrop(tokio::spawn(forward_rumble(
+            Arc::clone(&session),
+            input.rumble.clone(),
+            Arc::clone(&input.revoked),
+        ))));
         tasks.push(AbortOnDrop(tokio::spawn(receive_microphone(
             Arc::clone(&session),
             Arc::clone(&host.source),
@@ -2141,12 +2148,20 @@ pub fn deliver_input(
 struct SessionInput {
     sender: std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
     revoked: Arc<AtomicBool>,
+    /// What the session's virtual pads report of their motors.
+    rumble: gamepad::RumbleOut,
 }
 
 impl SessionInput {
     fn with_revocation(source: Arc<dyn WindowSource>, revoked: Arc<AtomicBool>) -> Self {
-        let (sender, _) = spawn_input_worker(source, Some(Arc::clone(&revoked)));
-        Self { sender, revoked }
+        let rumble = gamepad::RumbleOut::new();
+        let (sender, _) =
+            spawn_input_worker(source, Some(Arc::clone(&revoked)), Some(rumble.clone()));
+        Self {
+            sender,
+            revoked,
+            rumble,
+        }
     }
 }
 
@@ -2164,12 +2179,13 @@ fn deliver_input_joinable(
     std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
     std::thread::JoinHandle<()>,
 ) {
-    spawn_input_worker(source, None)
+    spawn_input_worker(source, None, None)
 }
 
 fn spawn_input_worker(
     source: Arc<dyn WindowSource>,
     revoked: Option<Arc<AtomicBool>>,
+    rumble: Option<gamepad::RumbleOut>,
 ) -> (
     std::sync::mpsc::Sender<(InputEvent, Option<WindowId>)>,
     std::thread::JoinHandle<()>,
@@ -2193,7 +2209,12 @@ fn spawn_input_worker(
                 InputEvent::Gamepad { pad, state } if pad < gamepad::MAX_PADS => {
                     if pads.is_none() && !no_pads {
                         match source.gamepads() {
-                            Some(Ok(sink)) => pads = Some(sink),
+                            Some(Ok(mut sink)) => {
+                                if let Some(rumble) = &rumble {
+                                    sink.feedback(rumble.clone());
+                                }
+                                pads = Some(sink);
+                            }
                             Some(Err(e)) => {
                                 eprintln!("gamepads: {e}");
                                 no_pads = true;
@@ -2202,10 +2223,18 @@ fn spawn_input_worker(
                         }
                     }
                     if let Some(pads) = pads.as_mut() {
+                        // Plugged before the game can see it, so its first
+                        // rumble is never dropped.
+                        if let Some(rumble) = &rumble {
+                            rumble.set_plugged(pad, true);
+                        }
                         pads.set(pad, &state);
                     }
                 }
                 InputEvent::GamepadGone { pad } => {
+                    if let Some(rumble) = &rumble {
+                        rumble.set_plugged(pad, false);
+                    }
                     if let Some(pads) = pads.as_mut() {
                         pads.remove(pad);
                     }
@@ -2219,6 +2248,13 @@ fn spawn_input_worker(
         for (event, focus) in held.release() {
             source.input(&event, focus);
         }
+        // The pads go with the sink; nothing more rumbles back.
+        if let Some(rumble) = &rumble {
+            for pad in 0..gamepad::MAX_PADS {
+                rumble.set_plugged(pad, false);
+            }
+        }
+        drop(pads);
     });
     (tx, thread)
 }
@@ -2591,6 +2627,72 @@ async fn share_clipboard(
         }
         seen = Some(counter);
         tokio::time::sleep(CLIPBOARD_POLL).await;
+    }
+}
+
+/// How often a held rumble (a game that set its motors and left them) is
+/// renewed, well inside [`gamepad::MAX_RUMBLE_MS`].
+const RUMBLE_RENEW: Duration = Duration::from_millis(gamepad::MAX_RUMBLE_MS as u64 / 2);
+/// The least time between two rounds of rumble messages to one client.
+const RUMBLE_SPACING: Duration = Duration::from_millis(15);
+
+/// Sends what the session's virtual pads report of their motors to the
+/// client: bounded, the latest change per pad, held rumble renewed while
+/// the pad stays plugged in. Stops once the session's input is revoked.
+async fn forward_rumble(
+    session: Arc<Session>,
+    rumble: gamepad::RumbleOut,
+    revoked: Arc<AtomicBool>,
+) {
+    let mut held: [Option<(gamepad::Rumble, tokio::time::Instant)>; gamepad::MAX_PADS as usize] =
+        Default::default();
+    loop {
+        let renew = held
+            .iter()
+            .flatten()
+            .map(|(_, sent)| *sent + RUMBLE_RENEW)
+            .min();
+        tokio::select! {
+            () = rumble.reported() => {}
+            () = async {
+                match renew {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+        }
+        if revoked.load(Ordering::Acquire) {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let mut out = rumble.take();
+        for (pad, slot) in held.iter_mut().enumerate() {
+            let pad = pad as u8;
+            if !rumble.is_plugged(pad) {
+                *slot = None;
+                continue;
+            }
+            if let Some((report, sent)) = *slot {
+                if now >= sent + RUMBLE_RENEW && !out.iter().any(|r| r.pad == pad) {
+                    out.push(report);
+                }
+            }
+        }
+        for report in out {
+            held[usize::from(report.pad)] =
+                (report.duration_ms == 0 && !report.is_stop()).then_some((report, now));
+            let bounded = gamepad::bounded(report);
+            let message = ControlMessage::GamepadRumble {
+                pad: bounded.pad,
+                strong: bounded.strong,
+                weak: bounded.weak,
+                duration_ms: bounded.duration_ms,
+            };
+            if session.send_control(&message).await.is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(RUMBLE_SPACING).await;
     }
 }
 

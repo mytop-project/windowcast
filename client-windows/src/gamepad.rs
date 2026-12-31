@@ -90,6 +90,115 @@ impl Pads {
     }
 }
 
+/// When each pad's motors are due to stop: rumble from the host runs for
+/// the time it says (never more than the protocol's bound) or until the
+/// next rumble for that pad.
+#[derive(Debug, Default)]
+pub struct Motors {
+    until: [Option<Instant>; 4],
+}
+
+impl Motors {
+    /// Records a rumble for `pad` at `now`; returns the motor speeds to
+    /// set (0, 0 to stop), `None` for a pad this client cannot have.
+    pub fn start(
+        &mut self,
+        pad: u8,
+        strong: u16,
+        weak: u16,
+        duration_ms: u16,
+        now: Instant,
+    ) -> Option<(u16, u16)> {
+        let slot = self.until.get_mut(usize::from(pad))?;
+        if strong == 0 && weak == 0 {
+            *slot = None;
+            return Some((0, 0));
+        }
+        let duration = duration_ms.clamp(1, windowcast_protocol::MAX_RUMBLE_MS);
+        *slot = Some(now + Duration::from_millis(u64::from(duration)));
+        Some((strong, weak))
+    }
+
+    /// The pads whose time is up at `now`, now counted as stopped.
+    pub fn due(&mut self, now: Instant) -> Vec<u8> {
+        let mut due = Vec::new();
+        for (pad, until) in self.until.iter_mut().enumerate() {
+            if until.is_some_and(|until| until <= now) {
+                *until = None;
+                due.push(pad as u8);
+            }
+        }
+        due
+    }
+
+    /// Every pad still running, now counted as stopped.
+    pub fn stop_all(&mut self) -> Vec<u8> {
+        let mut running = Vec::new();
+        for (pad, until) in self.until.iter_mut().enumerate() {
+            if until.take().is_some() {
+                running.push(pad as u8);
+            }
+        }
+        running
+    }
+}
+
+#[cfg(windows)]
+static MOTORS: std::sync::Mutex<Motors> = std::sync::Mutex::new(Motors { until: [None; 4] });
+
+#[cfg(windows)]
+fn set_motors(pad: u8, strong: u16, weak: u16) {
+    use windows::Win32::UI::Input::XboxController::{XInputSetState, XINPUT_VIBRATION};
+    let vibration = XINPUT_VIBRATION {
+        wLeftMotorSpeed: strong,
+        wRightMotorSpeed: weak,
+    };
+    // A slot with no pad, or a pad without motors, answers with an error
+    // and stays still: nothing more to do.
+    let _ = unsafe { XInputSetState(u32::from(pad), &vibration) };
+}
+
+/// Runs XInput pad `pad`'s motors for the host (the client's
+/// `Event::GamepadRumble`).
+/// XInput's left motor is the heavy one, its right the light one.
+#[cfg(windows)]
+pub fn rumble(pad: u8, strong: u16, weak: u16, duration_ms: u16) {
+    static STOPPER: std::sync::Once = std::sync::Once::new();
+    STOPPER.call_once(|| {
+        std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let due = MOTORS.lock().expect("motors").due(Instant::now());
+            for pad in due {
+                set_motors(pad, 0, 0);
+            }
+        });
+    });
+    let speeds =
+        MOTORS
+            .lock()
+            .expect("motors")
+            .start(pad, strong, weak, duration_ms, Instant::now());
+    if let Some((strong, weak)) = speeds {
+        set_motors(pad, strong, weak);
+    }
+}
+
+/// Stops every pad the host set rumbling (the session or its input ended).
+#[cfg(windows)]
+pub fn stop_rumble() {
+    let running = MOTORS.lock().expect("motors").stop_all();
+    for pad in running {
+        set_motors(pad, 0, 0);
+    }
+}
+
+/// Rumble needs XInput; elsewhere a controller is left still.
+#[cfg(not(windows))]
+pub fn rumble(_pad: u8, _strong: u16, _weak: u16, _duration_ms: u16) {}
+
+#[cfg(not(windows))]
+pub fn stop_rumble() {}
+
 /// Slot `pad`'s XInput pad, `None` when nothing is plugged in there.
 #[cfg(windows)]
 pub fn read(pad: u8) -> Option<GamepadState> {
@@ -111,6 +220,42 @@ pub fn read(pad: u8) -> Option<GamepadState> {
         left_trigger: pad.bLeftTrigger,
         right_trigger: pad.bRightTrigger,
     })
+}
+
+#[cfg(test)]
+mod motor_tests {
+    use super::*;
+
+    #[test]
+    fn rumble_runs_for_its_time_bounded_and_a_new_one_replaces_it() {
+        let now = Instant::now();
+        let mut motors = Motors::default();
+        assert_eq!(motors.start(0, 100, 200, 50, now), Some((100, 200)));
+        assert_eq!(motors.start(1, 1, 1, u16::MAX, now), Some((1, 1)));
+        assert!(motors.due(now + Duration::from_millis(49)).is_empty());
+        assert_eq!(motors.due(now + Duration::from_millis(50)), vec![0]);
+        // Pad 1 asked for longer than the protocol allows.
+        let bound = u64::from(windowcast_protocol::MAX_RUMBLE_MS);
+        assert_eq!(motors.due(now + Duration::from_millis(bound)), vec![1]);
+        // A newer rumble replaces the older one's end.
+        motors.start(2, 5, 5, 10, now);
+        motors.start(2, 5, 5, 500, now);
+        assert!(motors.due(now + Duration::from_millis(100)).is_empty());
+    }
+
+    #[test]
+    fn a_stop_is_immediate_and_unknown_pads_are_refused() {
+        let now = Instant::now();
+        let mut motors = Motors::default();
+        motors.start(3, 9, 9, 1000, now);
+        assert_eq!(motors.start(3, 0, 0, 1000, now), Some((0, 0)));
+        assert!(motors.due(now + Duration::from_secs(5)).is_empty());
+        assert_eq!(motors.start(4, 9, 9, 10, now), None);
+        motors.start(0, 1, 0, 1000, now);
+        motors.start(2, 0, 1, 1000, now);
+        assert_eq!(motors.stop_all(), vec![0, 2]);
+        assert!(motors.stop_all().is_empty());
+    }
 }
 
 #[cfg(test)]
