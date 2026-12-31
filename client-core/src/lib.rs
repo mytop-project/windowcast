@@ -18,6 +18,7 @@ pub mod ffi;
 pub mod ffi_terminal;
 pub mod files;
 pub mod jitter;
+pub mod playback;
 pub mod recording;
 mod selector;
 

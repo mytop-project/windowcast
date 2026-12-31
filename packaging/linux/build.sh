@@ -125,6 +125,8 @@ P=$WORK/pkgfiles
 mkdir -p "$P"
 sed 's|@BINDIR@|/usr/bin|' "$S/share/applications/$DESKTOP_ID.desktop" >"$P/$DESKTOP_ID.desktop"
 sed 's|@BINDIR@|/usr/bin|' "$here/$UNIT" >"$P/$UNIT"
+sed 's|@BINDIR@|/usr/bin|' "$here/windowcast-viewer" >"$P/windowcast-viewer"
+chmod 755 "$P/windowcast-viewer"
 # nfpm does not expand its environment in file paths, so fill the config in.
 export NFPM_ARCH PKG_VERSION="$VERSION" PKG_RELEASE="$RELEASE" STAGE="$S" PKGFILES="$P" GLIBC_MIN
 cp "$here/nfpm.yaml" "$WORK/nfpm.yaml"

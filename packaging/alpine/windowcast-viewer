@@ -1,5 +1,8 @@
 #!/bin/sh
 set -eu
+case "${1-}" in
+    --guest-windows|--guest-window) exec /usr/libexec/windowcast/windowcast-app "$@" ;;
+esac
 if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
     echo 'usage: windowcast-viewer HOST:PORT APP_OR_TITLE' >&2
     exit 2

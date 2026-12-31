@@ -10,6 +10,8 @@ makedepends="cargo clang-dev cmake linux-headers linux-pam-dev nasm opus-dev
 source="windowcast-$pkgver.tar.gz"
 builddir="$srcdir/windowcast-$pkgver"
 options="net"
+# pacat plays window sound for --audio.
+depends="pulseaudio-utils"
 
 build() {
     export CARGO_PROFILE_RELEASE_DEBUG=0

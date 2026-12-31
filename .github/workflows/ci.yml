@@ -42,6 +42,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwayland-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev libclang-dev pkg-config libpam0g-dev libkrb5-dev pulseaudio pulseaudio-utils
 
+      - name: Viewer packaging sources
+        run: sh packaging/linux/test_viewer.sh --static
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 

@@ -38,6 +38,8 @@ mod autostart;
 mod client;
 mod config;
 mod gui;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod guest;
 mod host;
 mod instance;
 mod platform;
@@ -122,6 +124,17 @@ fn main() {
         return;
     }
     platform::init();
+    #[cfg(target_os = "linux")]
+    if matches!(
+        command.first().map(String::as_str),
+        Some("--guest-windows" | "--guest-window")
+    ) {
+        if let Err(error) = run_guest(&command) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let args = parse();
     let data_dir = args
         .data_dir
@@ -311,19 +324,54 @@ fn stream_from_command_line(client: &Arc<client::ClientRole>, wanted: &str) {
         eprintln!("the host has no window called {wanted}");
         std::process::exit(1);
     };
-    println!("streaming {} ({})", window.title, window.app_id);
+    show_window(client, window, false);
+}
+
+fn show_window(
+    client: &Arc<client::ClientRole>,
+    window: &windowcast_protocol::WindowInfo,
+    as_guest: bool,
+) {
+    // A guest's stdout is JSON lines only; its human lines go to stderr.
+    let mut output = guest::Output::new(as_guest, std::io::stdout(), std::io::stderr());
+    output.note(&format!("streaming {} ({})", window.title, window.app_id));
     if let Err(e) = client.start_stream(window.id.0) {
         eprintln!("{e}");
         std::process::exit(1);
     }
     let mut reported = std::time::Instant::now();
+    #[cfg(target_os = "linux")]
+    let mut last_status = None;
+    #[cfg(target_os = "linux")]
+    let player_missing = as_guest
+        && !guest::player_available(std::env::var_os("PATH").as_deref());
     while client.streaming() {
         std::thread::sleep(Duration::from_millis(200));
+        // A guest window's sound and input, as one JSON line each time
+        // they change: what was asked, and what the host actually allows.
+        #[cfg(target_os = "linux")]
+        if as_guest {
+            let (input, mut audio) = client.guest_status();
+            // Sound was asked for, none has played, and `pacat` is not
+            // there: say so now rather than wait for a packet.
+            if player_missing && audio == guest::AudioState::Waiting {
+                audio = guest::AudioState::Failed(
+                    "cannot play sound: pacat (PulseAudio utilities) not found in PATH".into(),
+                );
+            }
+            let status = guest::report(&input, &audio);
+            if last_status.as_ref() != Some(&status) {
+                output.json(&status);
+                last_status = Some(status);
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = as_guest;
         if reported.elapsed() >= Duration::from_secs(5) {
             reported = std::time::Instant::now();
             for stream in client.snapshot().streams {
                 let s = stream.stats;
-                println!(
+                output.note(&format!(
                     "{:?} {:?} via {}: {:?} {:.1} fps, {:.2} Mbit/s, {} keyframes, decode and present {:.1} ms, resets {}{}",
                     stream.backend,
                     stream.codec,
@@ -335,12 +383,52 @@ fn stream_from_command_line(client: &Arc<client::ClientRole>, wanted: &str) {
                     s.latency_ms,
                     s.resets,
                     s.error.map(|e| format!(", error: {e}")).unwrap_or_default()
-                );
+                ));
             }
         }
     }
     for line in client.snapshot().log {
-        println!("{line}");
+        output.note(&line);
     }
     client.disconnect();
+}
+
+#[cfg(target_os = "linux")]
+fn run_guest(command: &[String]) -> Result<(), String> {
+    let command = guest::parse(command)?;
+    let (address, requested) = match &command {
+        guest::Command::List { address } => (*address, guest::Requested::default()),
+        guest::Command::Show {
+            address, requested, ..
+        } => (*address, *requested),
+    };
+    let dir = windowcast_identity::app_dir();
+    let client = client::ClientRole::start(Arc::new(Store::load(&dir)), &dir)?;
+    client.connect_guest(address, requested)?;
+    let windows = client.wait_for_windows(Duration::from_secs(10));
+    let host_id = client.snapshot().host_id.ok_or("guest disconnected")?;
+    match command {
+        guest::Command::Show {
+            host_id: expected,
+            window: id,
+            ..
+        } => {
+            // The identity is checked before anything is streamed, and a
+            // refusal ends the connection.
+            if !guest::same_host(expected, &host_id) {
+                client.disconnect();
+                return Err("guest identity changed".into());
+            }
+            let window = windows
+                .iter()
+                .find(|w| w.id.0 == id && guest::selectable(w))
+                .ok_or("guest window unavailable")?;
+            show_window(&client, window, true);
+        }
+        guest::Command::List { .. } => {
+            println!("{}", guest::listing(&host_id, &windows));
+            client.disconnect();
+        }
+    }
+    Ok(())
 }

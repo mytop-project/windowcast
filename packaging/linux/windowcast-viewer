@@ -1,0 +1,13 @@
+#!/bin/sh
+# The .deb/.rpm viewer entry point. Same contract as packaging/alpine/windowcast-viewer:
+# guest modes pass their arguments, unchanged, to the app's strict parser;
+# anything else is the legacy `windowcast-viewer HOST:PORT APP_OR_TITLE`.
+set -eu
+case "${1-}" in
+    --guest-windows|--guest-window) exec @BINDIR@/windowcast-app "$@" ;;
+esac
+if [ "$#" -ne 2 ] || [ -z "$1" ] || [ -z "$2" ]; then
+    echo 'usage: windowcast-viewer HOST:PORT APP_OR_TITLE' >&2
+    exit 2
+fi
+exec @BINDIR@/windowcast-app --connect "$1" --stream "$2"

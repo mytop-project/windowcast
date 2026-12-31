@@ -40,6 +40,8 @@ mod window;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod linux_audio;
+#[cfg(target_os = "linux")]
 pub use linux::{open, StreamWindow};
 
 #[cfg(windows)]
@@ -134,6 +136,11 @@ pub struct Shared {
     pub send_input: AtomicBool,
     /// The window's sound is silenced while this is set.
     pub muted: AtomicBool,
+    /// The Linux window plays the host's sound only when this is set before
+    /// it opens (it is off by default there, as it always was); the Windows
+    /// window always plays what the host sends. This asks; the host's own
+    /// consent decides whether any sound arrives, which `stats.audio` shows.
+    pub play_audio: AtomicBool,
     /// A switch's new carrier to show beside the current one, swapped to
     /// on its first picture (docs/BACKENDS.md, "One window, any carrier").
     pub switch: Mutex<Option<(StreamSource, u32)>>,

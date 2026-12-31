@@ -24,6 +24,10 @@ contents:
     dst: /usr/bin/windowcast-app
   - src: ${STAGE}/bin/windowcast-client
     dst: /usr/bin/windowcast-client
+  - src: ${PKGFILES}/windowcast-viewer
+    dst: /usr/bin/windowcast-viewer
+    file_info:
+      mode: 0755
   - src: ${STAGE}/bin/windowcast-testhost
     dst: /usr/bin/windowcast-testhost
   - src: ${PKGFILES}/windowcast.desktop
@@ -43,6 +47,8 @@ overrides:
       - libxkbcommon0
       - libpam0g
       - libgssapi-krb5-2
+      # `pacat`: plays a viewed window's sound for `windowcast-viewer --audio`.
+      - pulseaudio-utils
     recommends:
       - libgl1
       - libegl1
@@ -57,6 +63,8 @@ overrides:
       - libxkbcommon
       - pam
       - krb5-libs
+      # `pacat`, for window sound (see the deb above).
+      - pulseaudio-utils
     recommends:
       - mesa-libGL
       - mesa-libEGL

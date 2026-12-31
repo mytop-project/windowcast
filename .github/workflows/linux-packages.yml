@@ -92,7 +92,7 @@ jobs:
           set -eu
           dpkg-deb -I linux/*.deb
           dpkg-deb -c linux/*.deb
-          docker run --rm -v "$PWD/linux:/pkg:ro" ubuntu:24.04 sh -c '
+          docker run --rm -v "$PWD/linux:/pkg:ro" -v "$PWD/packaging/linux/test_viewer.sh:/tests/test_viewer.sh:ro" ubuntu:24.04 sh -c '
             set -eu
             apt-get update -qq
             apt-get install -y -qq /pkg/*.deb
@@ -103,6 +103,7 @@ jobs:
             test -f /usr/lib/systemd/user/windowcast-agent.service
             test -f /usr/share/applications/windowcast.desktop
             if [ -e /etc/systemd/user/graphical-session.target.wants/windowcast-agent.service ]; then echo "the unit is enabled"; exit 1; fi
+            sh /tests/test_viewer.sh --installed
             apt-get remove -y -qq windowcast
             for f in /usr/bin/windowcast-app /usr/lib/systemd/user/windowcast-agent.service /usr/share/applications/windowcast.desktop; do
               if [ -e "$f" ]; then echo "left behind: $f"; exit 1; fi
@@ -111,7 +112,7 @@ jobs:
       - name: The .rpm installs on a clean Fedora, and removes cleanly
         run: |
           set -eu
-          docker run --rm -v "$PWD/linux:/pkg:ro" fedora:42 sh -c '
+          docker run --rm -v "$PWD/linux:/pkg:ro" -v "$PWD/packaging/linux/test_viewer.sh:/tests/test_viewer.sh:ro" fedora:42 sh -c '
             set -eu
             rpm -qpi /pkg/*.rpm
             rpm -qpl /pkg/*.rpm
@@ -121,6 +122,7 @@ jobs:
               if [ -n "$missing" ]; then echo "$b: $missing"; exit 1; fi
             done
             test -f /usr/lib/systemd/user/windowcast-agent.service
+            sh /tests/test_viewer.sh --installed
             rpm -e windowcast
             if [ -e /usr/bin/windowcast-app ]; then echo "left behind"; exit 1; fi'
 

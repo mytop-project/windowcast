@@ -11,7 +11,7 @@ apk info -v > installed.txt
 ldd /usr/libexec/windowcast/windowcast-app > ldd.txt 2>&1 || { cat ldd.txt; exit 1; }
 grep -F "ld-musl-$ARCH.so.1" ldd.txt
 if grep -E 'not found|Error (loading|relocating)' ldd.txt; then exit 1; fi
-apk add --no-cache weston weston-backend-headless weston-shell-desktop
+apk add --no-cache jq weston weston-backend-headless weston-shell-desktop
 adduser -D viewer
 su - viewer -c 'sh /source/packaging/alpine/peer.sh' > smoke.txt 2>&1 || { cat smoke.txt; exit 1; }
 cat smoke.txt

@@ -60,6 +60,14 @@ pub fn open(
     shared: SharedStats,
 ) -> StreamWindow {
     let stop = Arc::new(AtomicBool::new(false));
+    if crate::linux_audio::wanted(&shared) {
+        crate::linux_audio::play(
+            Arc::clone(&session),
+            window,
+            Arc::clone(&stop),
+            Arc::clone(&shared),
+        );
+    }
     let thread = {
         let (stop, shared) = (Arc::clone(&stop), Arc::clone(&shared));
         std::thread::spawn(move || {

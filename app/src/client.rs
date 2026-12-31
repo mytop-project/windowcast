@@ -193,6 +193,10 @@ pub struct Overrides {
     pub fullscreen: Option<bool>,
     pub display: Option<usize>,
     pub codec: Option<String>,
+    pub guest: bool,
+    /// A guest window's sound and input, only as the user asked on the
+    /// command line; never on by default.
+    pub requested: crate::guest::Requested,
 }
 
 pub struct ClientRole {
@@ -233,6 +237,13 @@ impl ClientRole {
     fn settings(&self) -> crate::config::ClientSettings {
         let mut settings = self.store.get().client;
         let overrides = self.overrides.lock().expect("overrides").clone();
+        if overrides.guest {
+            // Fails closed: a guest window's input is switched on by
+            // `guest_sends_input` once the user asked and the host has not
+            // refused it, never by the saved setting.
+            settings.send_input = false;
+            settings.follow_popups = false;
+        }
         if let Some(fullscreen) = overrides.fullscreen {
             settings.fullscreen = fullscreen;
         }
@@ -316,6 +327,46 @@ impl ClientRole {
         std::thread::spawn(move || {
             let _ = role.connect(&address, pin.as_deref());
         });
+    }
+
+    /// Resume directly, without enrollment, account fallback or relay discovery.
+    #[cfg(target_os = "linux")]
+    pub fn connect_guest(
+        self: &Arc<Self>,
+        address: &str,
+        requested: crate::guest::Requested,
+    ) -> Result<(), String> {
+        self.set_overrides(Overrides {
+            guest: true,
+            requested,
+            ..Default::default()
+        });
+        self.connected(address, self.client.connect(address, None))
+    }
+
+    /// Whether a guest window sends input now: asked for, and not refused
+    /// by the host. Always false outside guest mode (the saved setting
+    /// rules there, as before).
+    fn guest_sends_input(&self, blocked_by_host: bool) -> bool {
+        let overrides = self.overrides.lock().expect("overrides");
+        overrides.guest && crate::guest::sends_input(overrides.requested, blocked_by_host)
+    }
+
+    /// What a guest window's input and sound are, against what was asked.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn guest_status(&self) -> (crate::guest::InputState, crate::guest::AudioState) {
+        let requested = self.overrides.lock().expect("overrides").requested;
+        let state = self.state.lock().expect("state");
+        let (mut packets, mut error) = (0, None);
+        for stream in state.streams.values() {
+            let stats = stream.shared.stats.lock().expect("stats");
+            packets += stats.audio_packets;
+            error = error.or_else(|| stats.audio_error.clone());
+        }
+        (
+            crate::guest::input_state(requested, state.remote_input_blocked),
+            crate::guest::audio_state(requested, packets, error.as_deref()),
+        )
     }
 
     /// Connects (blocking).
@@ -461,7 +512,7 @@ impl ClientRole {
             }
         };
         session.set_rules(self.store.get().client.rules);
-        session.set_follow_popups(self.store.get().client.follow_popups);
+        session.set_follow_popups(self.settings().follow_popups);
         session.set_auto_switch(self.store.get().client.auto_switch);
         // The Windows stream window shows RDP windows' pictures.
         session.accept_pictures(cfg!(windows));
@@ -487,17 +538,19 @@ impl ClientRole {
             },
             &host_id[..12.min(host_id.len())]
         ));
-        self.store.update(|config| {
-            let saved = &mut config.client.saved;
-            saved.retain(|host| host.host_id != host_id);
-            saved.insert(
-                0,
-                SavedHost {
-                    address: address.to_owned(),
-                    host_id: host_id.clone(),
-                },
-            );
-        });
+        if !self.overrides.lock().expect("overrides").guest {
+            self.store.update(|config| {
+                let saved = &mut config.client.saved;
+                saved.retain(|host| host.host_id != host_id);
+                saved.insert(
+                    0,
+                    SavedHost {
+                        address: address.to_owned(),
+                        host_id: host_id.clone(),
+                    },
+                );
+            });
+        }
         let _ = session.request_windows();
         let role = Arc::clone(self);
         std::thread::spawn(move || role.pump_events(session, generation));
@@ -652,6 +705,7 @@ impl ClientRole {
             .find(|info| info.id.0 == window)
             .map_or_else(|| format!("window {window}"), |info| info.title.clone());
         let against = against_owner(&state, window);
+        let guest_input = self.guest_sends_input(state.remote_input_blocked);
         let stream = state
             .streams
             .entry(window)
@@ -679,6 +733,9 @@ impl ClientRole {
                 StreamSource::Video(codec),
                 (title, against),
             );
+        }
+        if guest_input {
+            stream.shared.send_input.store(true, Ordering::SeqCst);
         }
         drop(state);
         self.log(line);
@@ -741,6 +798,13 @@ impl ClientRole {
         let lock_changed = state.host_locked != locked;
         state.host_locked = locked;
         state.remote_input_blocked = remote_input_blocked;
+        // A guest window's input follows the host's word at once, both ways.
+        if self.overrides.lock().expect("overrides").guest {
+            let sends = self.guest_sends_input(remote_input_blocked);
+            for stream in state.streams.values() {
+                stream.shared.send_input.store(sends, Ordering::SeqCst);
+            }
+        }
         if private_session == "active" {
             state.private_refused = None;
         }
@@ -802,6 +866,15 @@ impl ClientRole {
             .shared
             .send_input
             .store(config.send_input, Ordering::SeqCst);
+        // Sound plays on Linux only for a guest window the user asked it
+        // for (Windows plays what the host sends, as before).
+        {
+            let overrides = self.overrides.lock().expect("overrides");
+            stream.shared.play_audio.store(
+                overrides.guest && overrides.requested.audio,
+                Ordering::SeqCst,
+            );
+        }
         // A popup, menu or dialog sits where it is on the host against its
         // owner's stream window; any other window by the settings.
         let placement = match against {
