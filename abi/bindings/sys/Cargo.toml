@@ -1,0 +1,8 @@
+[package]
+name = "onii-windowcast-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Raw bindings to libonii-windowcast, the shared library for Windowcast's identity, trust store and pairing"
+links = "onii-windowcast"
+build = "build.rs"

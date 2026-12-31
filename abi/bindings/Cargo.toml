@@ -1,0 +1,15 @@
+# Rust's way in to the shared library libonii-windowcast (mytop-project/tracker#1035, 7.2): a raw binding crate
+# (onii-windowcast-sys) and a thin safe wrapper (onii-windowcast-rs). Both stay static in the program that uses
+# them; the library they call is the one shared copy on the device.
+#
+# A workspace of its own, outside Windowcast's: linking these needs the built library, which the main
+# workspace's builds and tests don't have. The abi workflow builds the library first and then tests these
+# against it.
+[workspace]
+resolver = "2"
+members = ["sys", "rust"]
+
+[workspace.package]
+version = "0.41.0"
+edition = "2021"
+license = "GPL-3.0-only"

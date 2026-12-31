@@ -72,6 +72,31 @@ jobs:
           cc -Wall -Werror -o "$RUNNER_TEMP/smoke" abi/tests/smoke.c -Iabi -L"$lib" -lonii-windowcast
           readelf -d "$RUNNER_TEMP/smoke" | grep -F "Shared library: [libonii-windowcast.so.$ABI]"
           LD_LIBRARY_PATH="$lib" "$RUNNER_TEMP/smoke"
+      - name: The Rust bindings name every exported symbol
+        run: |
+          set -eu
+          sed -n 's/^ *pub fn \(onii_wc_[a-z_]*\)(.*/\1/p' abi/bindings/sys/src/lib.rs | sort > "$RUNNER_TEMP/bound"
+          if ! diff -u abi/onii-windowcast.symbols "$RUNNER_TEMP/bound"; then
+            echo "::error::abi/bindings/sys/src/lib.rs and abi/onii-windowcast.symbols name different functions"
+            exit 1
+          fi
+      - name: The Rust wrapper links the installed library and passes its tests
+        env:
+          ONII_WINDOWCAST_LIB_DIR: ${{ runner.temp }}/lib
+          LD_LIBRARY_PATH: ${{ runner.temp }}/lib
+        run: |
+          set -eu
+          cd abi/bindings
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          # The test program names the shared library, with no copy of its code inside.
+          bin=$(find target/debug/deps -maxdepth 1 -type f -executable -name 'onii_windowcast_rs-*' | head -n1)
+          readelf -d "$bin" | grep -F "Shared library: [libonii-windowcast.so.$ABI]"
+          if nm "$bin" | grep -q ' T onii_wc_'; then
+            echo "::error::the wrapper's test program carries its own copy of the library"
+            exit 1
+          fi
       - name: Keep the library
         run: |
           set -eu

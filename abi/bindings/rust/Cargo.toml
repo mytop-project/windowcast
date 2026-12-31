@@ -1,0 +1,12 @@
+[package]
+name = "onii-windowcast-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Safe Rust wrapper over libonii-windowcast: Windowcast's identity, trust store and pairing from the shared library"
+
+[lib]
+name = "onii_windowcast_rs"
+
+[dependencies]
+onii-windowcast-sys = { path = "../sys" }
