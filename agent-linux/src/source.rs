@@ -15,6 +15,7 @@ use windowcast_protocol::{
 };
 
 use crate::capture::Capture;
+use crate::clipboard::DisplayClipboard;
 use crate::control::RemoteControl;
 use crate::display;
 use crate::input::Injector;
@@ -31,6 +32,9 @@ pub struct Options {
     /// Offer clients a private session (docs/BACKENDS.md, "A private
     /// session"); off unless the host's owner turns it on.
     pub private_session: bool,
+    /// Share the clipboard's text with clients that may send input
+    /// (`crate::clipboard`); off unless the host's owner turns it on.
+    pub clipboard: bool,
 }
 
 impl Default for Options {
@@ -39,6 +43,7 @@ impl Default for Options {
             fps: 30,
             bitrate_1080p: 8_000_000,
             private_session: false,
+            clipboard: false,
         }
     }
 }
@@ -156,6 +161,7 @@ pub struct LinuxSource {
     /// The private session's headless sway, once started, and whether the
     /// agent serves it now.
     private: Mutex<(Option<Headless>, bool)>,
+    clipboard: DisplayClipboard,
 }
 
 impl LinuxSource {
@@ -165,6 +171,7 @@ impl LinuxSource {
             options: RwLock::new(options),
             injector: Mutex::new(None),
             private: Mutex::new((None, false)),
+            clipboard: DisplayClipboard::default(),
         }
     }
 
@@ -246,6 +253,16 @@ fn sway_displays() -> Vec<WindowInfo> {
 impl WindowSource for LinuxSource {
     fn accepts_remote_input(&self) -> bool {
         self.mode != SourceMode::VideoOnly
+    }
+
+    fn clipboard(&self) -> Option<(u64, String)> {
+        let enabled = self.mode != SourceMode::VideoOnly && self.options().clipboard;
+        self.clipboard.text(enabled)
+    }
+
+    fn set_clipboard(&self, text: &str) {
+        let enabled = self.mode != SourceMode::VideoOnly && self.options().clipboard;
+        self.clipboard.set_text(enabled, text);
     }
 
     fn list_windows(&self) -> Vec<WindowInfo> {

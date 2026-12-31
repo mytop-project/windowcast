@@ -252,7 +252,7 @@ jobs:
     steps:
       - name: Install system dependencies
         run: |
-          pacman -Syu --noconfirm --needed base-devel git rust nasm cmake clang libpipewire sway swaylock wayland libxkbcommon xkeyboard-config pulseaudio libpulse moonlight-qt freerdp
+          pacman -Syu --noconfirm --needed base-devel git rust nasm cmake clang libpipewire sway swaylock wayland libxkbcommon xkeyboard-config pulseaudio libpulse moonlight-qt freerdp wl-clipboard
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

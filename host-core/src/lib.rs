@@ -1398,6 +1398,7 @@ impl<'a> Serving<'a> {
                 Arc::clone(&session),
                 Arc::clone(&clipboard),
                 policy_allows_aux_input,
+                Arc::clone(&input.revoked),
             ))));
         }
         tasks.push(AbortOnDrop(tokio::spawn(receive_microphone(
@@ -1488,9 +1489,11 @@ impl<'a> Serving<'a> {
         match message {
             ControlMessage::Input(_) if self.decision.input == Some(false) => {}
             ControlMessage::Input(event) => self.input(event),
-            ControlMessage::Clipboard(_)
+            ControlMessage::Clipboard(ref text)
                 if self.grant.is_some()
                     || self.decision.input == Some(false)
+                    || self.input.revoked.load(Ordering::Acquire)
+                    || text.len() > MAX_CLIPBOARD_BYTES
                     || !self.host.source.accepts_remote_input() => {}
             ControlMessage::Clipboard(text) => {
                 *self.clipboard.lock().expect("clipboard") = Some(text.clone());
@@ -2332,6 +2335,12 @@ impl Drop for AbortOnDrop {
 /// How often the host's clipboard is checked for a change.
 const CLIPBOARD_POLL: Duration = Duration::from_millis(500);
 
+/// The most clipboard text a session carries, either way. A control
+/// message travels as one data-channel message (64 KiB at most), so the
+/// text stays below that with room for its framing; longer text is not
+/// shared and the other side keeps what it had.
+pub const MAX_CLIPBOARD_BYTES: usize = 60 * 1024;
+
 /// How often the pointer is looked at while a window streams.
 const CURSOR_POLL: Duration = Duration::from_millis(16);
 
@@ -2539,18 +2548,24 @@ async fn push_host_state(
 }
 
 /// Sends the host's clipboard text to the client whenever it changes,
-/// except when the change is the client's own text coming back.
+/// except when the change is the client's own text coming back, or more
+/// than [`MAX_CLIPBOARD_BYTES`]. Stops for good once the session's input
+/// is revoked (consent taken back) or the session ends.
 async fn share_clipboard(
     source: Arc<dyn WindowSource>,
     session: Arc<Session>,
     last: Arc<std::sync::Mutex<Option<String>>>,
     policy_allows_input: bool,
+    revoked: Arc<AtomicBool>,
 ) {
     if !policy_allows_input || !source.accepts_remote_input() {
         return;
     }
     let mut seen = None;
     loop {
+        if revoked.load(Ordering::Acquire) {
+            return;
+        }
         let source_now = Arc::clone(&source);
         let Ok(current) = tokio::task::spawn_blocking(move || source_now.clipboard()).await else {
             return;
@@ -2558,7 +2573,10 @@ async fn share_clipboard(
         let Some((counter, text)) = current else {
             return;
         };
-        if seen.is_some() && seen != Some(counter) {
+        if revoked.load(Ordering::Acquire) {
+            return;
+        }
+        if seen.is_some() && seen != Some(counter) && text.len() <= MAX_CLIPBOARD_BYTES {
             let echo = last.lock().expect("clipboard").as_deref() == Some(text.as_str());
             if !echo {
                 *last.lock().expect("clipboard") = Some(text.clone());

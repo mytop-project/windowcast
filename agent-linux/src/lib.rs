@@ -11,6 +11,7 @@
 
 pub mod audio;
 pub mod capture;
+pub mod clipboard;
 pub mod control;
 pub mod display;
 pub mod gamepad;

@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Guest app windows on Linux (`--guest-window`) can ask for sound (`--audio`) and input (`--input`); both are off unless asked for, and the host's own consent decides. The viewer reports each as requested versus actual (`playing` only once a host packet was decoded and played; input `blocked_by_host` follows the host's remote-input-blocked state live, both ways). Sound is decoded by the new `windowcast_client::playback` and played through `pacat`. Ordinary Linux stream windows are unchanged and stay silent.
 - `cli-tools/tests/guest.rs`: synthetic loopback checks of granted tone audio and input scoping, revocation, denial, host-refused input and a host with another identity.
 - `windowcast-agent-macos`, the macOS host agent (macOS 13 or later): it lists the shareable windows and streams one at a time through ScreenCaptureKit, with its application's sound, encoded with OpenH264. It lists and captures nothing until the Mac gives it the Screen Recording permission, and takes no input yet. CI builds and tests it on a hosted Mac; a capture on a real Mac is still to be done.
+- The Linux host shares the clipboard's text through the compositor's data-control protocol (`ext-data-control-v1`, or `zwlr-data-control-v1`) when its owner turns it on (`--share-clipboard`, or the app's "Share the clipboard"); off, it never touches the clipboard. Selections without text, or with more than 60 KiB, are not shared.
+
+### Changed
+- Clipboard text over `MAX_CLIPBOARD_BYTES` (60 KiB) is no longer sent or written either way, and a session stops sharing the clipboard the moment its consent is taken back.
 
 ## [0.40.1] - 2026-12-12
 

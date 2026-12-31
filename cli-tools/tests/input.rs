@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use windowcast_cli_tools::testpattern::{TestPatternSource, HEIGHT, WIDTH, WINDOW};
 use windowcast_client::{Client, ClientSession, Event, FramePoll};
 use windowcast_host::gamepad::GamepadSink;
-use windowcast_host::{FrameSource, HostConfig, WindowSource};
+use windowcast_host::{FrameSource, HostConfig, HostControl, WindowSource, MAX_CLIPBOARD_BYTES};
 use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{
     GamepadButtons, GamepadState, InputEvent, PointerButton, TouchPhase, VideoCodec, WindowId,
@@ -28,6 +28,8 @@ struct Recorder {
     inputs: Mutex<Vec<(InputEvent, Option<WindowId>)>>,
     set_clipboard: Mutex<Vec<String>>,
     clipboard: Mutex<(u64, String)>,
+    /// How often the host asked for its clipboard.
+    clipboard_polls: Mutex<usize>,
     pads: Mutex<Vec<PadEvent>>,
 }
 
@@ -76,6 +78,7 @@ impl WindowSource for Source {
         Some(Ok(Box::new(Pads(Arc::clone(&self.0)))))
     }
     fn clipboard(&self) -> Option<(u64, String)> {
+        *self.0.clipboard_polls.lock().unwrap() += 1;
         Some(self.0.clipboard.lock().unwrap().clone())
     }
     fn set_clipboard(&self, text: &str) {
@@ -273,12 +276,125 @@ fn input_clipboard_and_resize_go_through() {
         }
     );
 
+    // Text over the bound goes neither way; the next text that fits does.
+    let long = "x".repeat(MAX_CLIPBOARD_BYTES + 1);
+    set_host_clipboard(&recorder, &long);
+    std::thread::sleep(Duration::from_millis(1500));
+    set_host_clipboard(&recorder, "short again");
+    let event = next_event(&session, |e| matches!(e, Event::Clipboard { .. }));
+    assert_eq!(
+        event,
+        Event::Clipboard {
+            text: "short again".into()
+        }
+    );
+    session.set_clipboard(&long).unwrap();
+    session.set_clipboard("the client's short text").unwrap();
+    wait_for("the client's short text", || {
+        recorder.set_clipboard.lock().unwrap().len() >= 2
+    });
+    assert_eq!(
+        recorder.set_clipboard.lock().unwrap().as_slice(),
+        ["from the client", "the client's short text"]
+    );
+
     session.stop_window(WINDOW).unwrap();
     drop(session);
     // The session's pads go with it.
     wait_for("the pads to go", || {
         recorder.pads.lock().unwrap().last() == Some(&PadEvent::Dropped)
     });
+    // Once the session is gone the host stops looking at its clipboard.
+    let polls = *recorder.clipboard_polls.lock().unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        *recorder.clipboard_polls.lock().unwrap() <= polls + 1,
+        "the clipboard was still read after the session ended"
+    );
+    drop(client);
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    let _ = std::fs::remove_dir_all(host_dir);
+    let _ = std::fs::remove_dir_all(client_dir);
+}
+
+fn set_host_clipboard(recorder: &Recorder, text: &str) {
+    let mut clipboard = recorder.clipboard.lock().unwrap();
+    *clipboard = (clipboard.0 + 1, text.to_owned());
+}
+
+/// Consent taken back mid-session: from then on the host's clipboard is not
+/// sent to that client and the client's is not written to the host.
+#[test]
+fn revoking_a_session_stops_its_clipboard() {
+    let host_dir = temp_dir("revoke-host");
+    let client_dir = temp_dir("revoke-client");
+    let host_id = Identity::load_or_generate(&host_dir.join("agent-identity.key"))
+        .unwrap()
+        .peer_id();
+    let client_id = Identity::load_or_generate(&client_dir.join("client-identity.key"))
+        .unwrap()
+        .peer_id();
+    let mut trust = TrustStore::default();
+    trust.pin(client_id);
+    trust.save(&host_dir.join("agent-trusted-clients")).unwrap();
+    let mut trust = TrustStore::default();
+    trust.pin(host_id);
+    trust
+        .save(&client_dir.join("client-trusted-hosts"))
+        .unwrap();
+
+    let recorder = Arc::new(Recorder::default());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let control = HostControl::open(&HostConfig {
+        listen: address.clone(),
+        pairing: false,
+        data_dir: host_dir.clone(),
+    })
+    .unwrap();
+    runtime.spawn(windowcast_host::serve_with(
+        listener,
+        Arc::clone(&control),
+        Arc::new(Source(Arc::clone(&recorder))),
+    ));
+
+    let client = Client::new(&client_dir).unwrap();
+    let session = client.connect(&address, None).unwrap();
+    session.start_window(WINDOW, &[VideoCodec::H264]).unwrap();
+    next_event(&session, |e| matches!(e, Event::StreamStarted { .. }));
+
+    // Shared while the session is admitted.
+    wait_for("the host to watch its clipboard", || {
+        *recorder.clipboard_polls.lock().unwrap() > 0
+    });
+    set_host_clipboard(&recorder, "before");
+    let event = next_event(&session, |e| matches!(e, Event::Clipboard { .. }));
+    assert_eq!(
+        event,
+        Event::Clipboard {
+            text: "before".into()
+        }
+    );
+
+    // An empty grant map admits nobody: the session's consent is gone.
+    control.set_stream_grants(Some(std::collections::HashMap::new()));
+    set_host_clipboard(&recorder, "after revocation");
+    let _ = session.set_clipboard("the client after revocation");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if let Some(event) = session.next_event(Duration::from_millis(100)) {
+            assert!(
+                !matches!(event, Event::Clipboard { .. }),
+                "clipboard reached a revoked client: {event:?}"
+            );
+        }
+    }
+    assert!(recorder.set_clipboard.lock().unwrap().is_empty());
+
+    drop(session);
     drop(client);
     runtime.shutdown_timeout(Duration::from_secs(1));
     let _ = std::fs::remove_dir_all(host_dir);

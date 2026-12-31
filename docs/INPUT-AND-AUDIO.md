@@ -38,7 +38,7 @@ was compiled or run on the workstation (no Rust toolchain); see "Evidence".
 | Keyboard | Built: evdev keycodes plus `Text` for IME. Layout handling is a US keymap on Linux (`input.rs`). |
 | Touch | Built: `Touch` with phases. |
 | Gamepad | Built: Xbox layout, four pads, `GamepadGone`. No rumble/haptics back to the client. |
-| Clipboard | Text only, both ways. No images or files (files have their own `host-core/src/files.rs`). |
+| Clipboard | Text only, both ways, up to `MAX_CLIPBOARD_BYTES` (60 KiB). Windows hosts; Linux hosts through the compositor's data-control protocol when sharing is turned on. No images or files (files have their own `host-core/src/files.rs`). |
 | Whole desktop | **Not built**: `StreamTarget::Desktop` is refused ("not supported by this host"). Capture is the `windowcast` session's work (`agent-linux`); the protocol-side authorization is in "Authorization" below. |
 
 ## Audio, end to end

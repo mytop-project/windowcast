@@ -847,6 +847,7 @@ pub struct KdeSource {
     kwin: Arc<Kwin>,
     options: RwLock<Options>,
     keys: Keys,
+    clipboard: crate::clipboard::DisplayClipboard,
 }
 
 impl KdeSource {
@@ -856,6 +857,7 @@ impl KdeSource {
             kwin: Kwin::connect()?,
             options: RwLock::new(options),
             keys: Keys::new(),
+            clipboard: Default::default(),
         })
     }
 
@@ -900,6 +902,14 @@ impl KdeSource {
 }
 
 impl WindowSource for KdeSource {
+    fn clipboard(&self) -> Option<(u64, String)> {
+        self.clipboard.text(self.options().clipboard)
+    }
+
+    fn set_clipboard(&self, text: &str) {
+        self.clipboard.set_text(self.options().clipboard, text);
+    }
+
     fn list_windows(&self) -> Vec<WindowInfo> {
         let displays = self.kwin.displays();
         let several = displays.len() > 1;

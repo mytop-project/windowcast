@@ -86,6 +86,7 @@ mod imp {
             fps: settings.fps.max(1),
             bitrate_1080p: (settings.bitrate_mbps * 1_000_000.0) as u32,
             private_session: settings.private_session,
+            clipboard: settings.clipboard,
         }
     }
 

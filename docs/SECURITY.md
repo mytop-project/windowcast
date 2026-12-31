@@ -161,7 +161,11 @@ application reads pads, so they are accepted only while the session
 streams a window and only while the host allows input, and they are
 unplugged when the session ends. The clipboard is shared both ways when
 the session policy and capture source allow remote input. View-only
-sessions neither read nor write the host clipboard.
+sessions neither read nor write the host clipboard, and a session whose
+consent is taken back stops at once, before it closes. Clipboard text is
+bounded (`MAX_CLIPBOARD_BYTES`, 60 KiB) both ways. The Linux agent reads
+and writes the Wayland clipboard only when its owner turns sharing on
+(`--share-clipboard`, the app's "Share the clipboard"), and only text.
 
 ## Compatibility mode: third-party clients, each with its own login
 

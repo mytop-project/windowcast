@@ -1,9 +1,11 @@
 //! windowcast Linux/Wayland host agent.
 //!
 //! Usage: `windowcast-agent-linux [--listen ADDR:PORT] [--no-pairing]
-//! [--fps N] [--bitrate BPS_AT_1080P]` (`--listen` defaults to
-//! 0.0.0.0:47100). Runs inside the Wayland session it streams from
-//! (`WAYLAND_DISPLAY`; `SWAYSOCK` for input and the desktop backend).
+//! [--fps N] [--bitrate BPS_AT_1080P] [--share-clipboard]` (`--listen`
+//! defaults to 0.0.0.0:47100; the clipboard's text is shared with clients
+//! that may send input only with `--share-clipboard`). Runs inside the
+//! Wayland session it streams from (`WAYLAND_DISPLAY`; `SWAYSOCK` for input
+//! and the desktop backend).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,6 +33,7 @@ async fn main() {
                     .parse()
                     .expect("--bitrate needs a number")
             }
+            "--share-clipboard" => options.clipboard = true,
             other => panic!("unknown argument {other}"),
         }
     }
