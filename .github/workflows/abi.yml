@@ -110,3 +110,80 @@ jobs:
         with:
           name: libonii-windowcast-linux-x86_64
           path: ${{ runner.temp }}/out
+
+  android:
+    # Each APK carries its own copy (tracker #1035, 7.3), named as Android loads it.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: abi-android
+      - name: Build the library and the Rust wrapper for Android
+        run: |
+          set -eu
+          cargo install cargo-ndk --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t x86_64 -P 26 -o "$RUNNER_TEMP/jniLibs" build --release -p onii-windowcast
+          for abi in arm64-v8a x86_64; do
+            (cd abi/bindings && ONII_WINDOWCAST_LIB_DIR="$RUNNER_TEMP/jniLibs/$abi" \
+              cargo ndk -t "$abi" -P 26 build --locked --release -p onii-windowcast-rs)
+          done
+      - name: Named by its file, exporting the listed symbols
+        run: |
+          set -eu
+          bin=$(ls -d "$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/*/bin | head -1)
+          for abi in arm64-v8a x86_64; do
+            so="$RUNNER_TEMP/jniLibs/$abi/libonii_windowcast.so"
+            "$bin/llvm-readelf" -d "$so" | grep SONAME | grep -qF "[libonii_windowcast.so]"
+            "$bin/llvm-nm" -D --defined-only "$so" | awk '$2 == "T" {print $3}' | sed 's/@.*//' | sort > "$RUNNER_TEMP/symbols-$abi"
+            diff -u abi/onii-windowcast.symbols "$RUNNER_TEMP/symbols-$abi"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: libonii-windowcast-android
+          path: ${{ runner.temp }}/jniLibs
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: abi-windows
+          workspaces: |
+            .
+            abi/bindings
+      - name: Build the library
+        run: cargo build --release -p onii-windowcast
+      - name: The Rust wrapper links the DLL and passes its tests
+        shell: bash
+        run: |
+          set -eu
+          lib="$(cygpath -w "$PWD/target/release")"
+          export ONII_WINDOWCAST_LIB_DIR="$lib"
+          export PATH="$PWD/target/release:$PATH"
+          cd abi/bindings
+          cargo test --locked
+      - name: Keep the DLL
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p out
+          cp target/release/onii_windowcast.dll target/release/onii_windowcast.dll.lib abi/onii-windowcast.h out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: libonii-windowcast-windows-x86_64
+          path: out
