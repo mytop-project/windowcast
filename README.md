@@ -49,7 +49,7 @@ start games on it for remote play.
 |---|---|
 | Windows | The agent starts the game and streams its window with Windows Graphics Capture and application audio with WASAPI. Host gamepad input uses ViGEmBus. |
 | Linux | In a native Mytop compositor session, the agent can share one compositor-granted window as video. The viewer can also drive that window while the person at the computer grants control (Super+Shift+C in the Mytop compositor), and the viewer is told when control is granted or taken back. This requires the agent's `granted-windowcast` feature. |
-| macOS | Pairing, library discovery, and save sync are available in the agent. Window streaming still needs a macOS capture backend and agent integration. |
+| macOS | Pairing, library discovery, and save sync are available in the agent. Windowcast now has a macOS capture backend (`windowcast-agent-macos`, view only, not yet run on a real Mac); Droidtop Agent does not embed it yet. |
 
 See the [Droidtop Agent setup guide](https://github.com/mytop-project/droidtop-agent#windowcast-support-by-platform)
 and the [embedded client and host upgrade notes](docs/ANDROID-VIEWER.md#upgrading-embedded-hosts-and-clients).
@@ -67,7 +67,7 @@ windowcast is early. The identity, pairing and protocol pieces are real and test
 
 Clients: the Windows client decodes with Media Foundation and sends pointer and keys back. The Android library and viewer decode with MediaCodec.
 
-Not done: macOS, rumble back to a client's pads, gamepads from the Windows client, clipboard and GPU encoding on Linux, and a microphone from the Linux client. The Android library builds in CI for arm64-v8a and x86_64 but has not yet been run on a device.
+Not done: a capture test on a real Mac and input on macOS hosts, rumble back to a client's pads, gamepads from the Windows client, clipboard and GPU encoding on Linux, and a microphone from the Linux client. The Android library builds in CI for arm64-v8a and x86_64 but has not yet been run on a device.
 
 The full crate-by-crate list is in [docs/OVERVIEW.md](docs/OVERVIEW.md), and the backend design is in [docs/BACKENDS.md](docs/BACKENDS.md).
 

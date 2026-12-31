@@ -1,0 +1,28 @@
+[package]
+name = "windowcast-agent-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "windowcast-agent-macos"
+path = "src/main.rs"
+
+[dependencies]
+windowcast-protocol = { path = "../protocol" }
+windowcast-host = { path = "../host-core" }
+tokio.workspace = true
+
+# ScreenCaptureKit (macOS 13 or later) for windows and their sound,
+# CoreMedia and CoreVideo for what it hands over, CoreGraphics for the
+# Screen Recording permission.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-core-graphics = "0.3"
+objc2-screen-capture-kit = "0.3"

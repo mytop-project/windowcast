@@ -21,6 +21,7 @@ members = [
     "agent-linux",
     "agent-android",
     "agent-windows",
+    "agent-macos",
     "cli-tools",
     "client-windows",
     "app",
