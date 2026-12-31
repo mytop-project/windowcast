@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-31
+
 ### Added
 - Guest app windows on Linux (`--guest-window`) can ask for sound (`--audio`) and input (`--input`); both are off unless asked for, and the host's own consent decides. The viewer reports each as requested versus actual (`playing` only once a host packet was decoded and played; input `blocked_by_host` follows the host's remote-input-blocked state live, both ways). Sound is decoded by the new `windowcast_client::playback` and played through `pacat`. Ordinary Linux stream windows are unchanged and stay silent.
 - `cli-tools/tests/guest.rs`: synthetic loopback checks of granted tone audio and input scoping, revocation, denial, host-refused input and a host with another identity.

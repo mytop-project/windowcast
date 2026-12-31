@@ -1,5 +1,5 @@
 pkgname=windowcast-viewer
-pkgver=0.40.1
+pkgver=0.41.0
 pkgrel=0
 pkgdesc="Windowcast outbound Wayland window viewer"
 url="https://github.com/mytop-project/windowcast"

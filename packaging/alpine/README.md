@@ -20,7 +20,7 @@ Check manifest.txt against the expected source and architecture and run
 `sha256sum -c SHA256SUMS` inside the trusted Actions download. Record the
 source SHA, arch, APK filename and SHA256 in the image manifest. Rebuild
 the same git archive with the supplied checksummed APKBUILD using the image
-repository's normal signing process. Pin `windowcast-viewer=0.40.1-r0`
+repository's normal signing process. Pin `windowcast-viewer=0.41.0-r0`
 from that repository and record its signed digest. Never install the CI
 public key as a system trust anchor. Bump pkgrel for a changed build on
 the same upstream version. Edge dependencies float, see installed.txt.
