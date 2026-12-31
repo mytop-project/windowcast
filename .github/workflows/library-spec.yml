@@ -1,0 +1,16 @@
+name: Library spec
+
+# Windowcast's half of the shared spec check (mytop-project/tracker#867, #1035): since the last release, compat.toml's
+# protocol range may not drop the previous release's version, and raising the minimum needs a breaking version.
+# Run by hand on develop, as the owner's builds are; the release flow runs it before a release.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spec:
+    uses: mytop-project/oniidroid-platforms/.github/workflows/library-spec.yml@e9efbc46ef54a159d335176daeb07a8259d843c3
+    with:
+      platforms-ref: e9efbc46ef54a159d335176daeb07a8259d843c3
