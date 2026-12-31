@@ -348,7 +348,7 @@ impl Clone for TrustStore {
     fn clone(&self) -> Self {
         let mut copy = TrustStore::new();
         for peer in self.peers() {
-            copy.pin(&peer);
+            copy.pin(peer);
         }
         copy
     }

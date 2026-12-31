@@ -17,7 +17,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 fn main() {
     // The shared library this program links must be new enough (mytop-project/tracker#1035).
-    if let Some(problem) = onii_windowcast_rs::library_problem("windowcast-client") {
+    if let Some(problem) = windowcast_host::library_problem("windowcast-client") {
         eprintln!("{problem}");
         std::process::exit(1);
     }
