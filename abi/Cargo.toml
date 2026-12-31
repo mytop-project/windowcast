@@ -1,0 +1,18 @@
+[package]
+name = "onii-windowcast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Windowcast's device identity, trust store and pairing as a shared library with a C interface"
+
+# One installed copy serves every app on a device (mytop-project/tracker#1035, section 7; the owner,
+# 2026-12-31: "I definitely wanna do dynamic linking from now on" and "One C interface"). The C interface in
+# onii-windowcast.h is the ABI; onii-windowcast.symbols lists every exported symbol, and the abi workflow
+# checks both against the built library.
+[lib]
+name = "onii_windowcast"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windowcast-identity = { path = "../identity" }
+windowcast-pairing = { path = "../pairing" }
