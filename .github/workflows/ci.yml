@@ -205,6 +205,42 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
+  macos-agent:
+    needs: resolve
+    # The macOS agent on a hosted Mac: it builds, its tests pass, clippy is
+    # clean, and the binary starts and reports the Screen Recording
+    # permission. Hosted runners do not give that permission, so this job
+    # captures no window: a real capture still needs a Mac where the
+    # person at it has allowed windowcast.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: Build the agent
+        run: cargo build -p windowcast-agent-macos --all-targets
+
+      - name: Test the agent
+        run: cargo test -p windowcast-agent-macos
+
+      - name: Clippy
+        run: cargo clippy -p windowcast-agent-macos --all-targets -- -D warnings
+
+      - name: The agent starts and reports its permission
+        run: |
+          set -o pipefail
+          cargo run -q -p windowcast-agent-macos -- --check | tee check.out
+          grep -q '^screen recording permission: ' check.out
+
   linux-sway:
     needs: resolve
     # The Linux agent against a real compositor: a headless sway (Arch's,
