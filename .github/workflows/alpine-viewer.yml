@@ -25,14 +25,12 @@ jobs:
           mkdir out fixture
           git archive --prefix="windowcast-$version/" -o "windowcast-$version.tar.gz" HEAD
           docker run --rm -v "$PWD:/source:ro" -v "$PWD/out:/out" -v "$PWD/fixture:/fixture" \
-            alpine:edge sh -c 'grep -qxF https://dl-cdn.alpinelinux.org/alpine/edge/main /etc/apk/repositories \
-              && echo https://dl-cdn.alpinelinux.org/alpine/edge/community >> /etc/apk/repositories \
+            alpine:edge sh -c 'printf "%s\n" https://dl-cdn.alpinelinux.org/alpine/edge/main https://dl-cdn.alpinelinux.org/alpine/edge/community > /etc/apk/repositories \
               && exec sh "$@"' sh /source/packaging/alpine/build.sh
       - name: Install and resume in a fresh container
         run: |
           docker run --rm -v "$PWD:/source:ro" -v "$PWD/out:/out" -v "$PWD/fixture:/fixture:ro" \
-            -e REV="$GITHUB_SHA" -e ARCH="${{ matrix.arch }}" alpine:edge sh -c 'grep -qxF https://dl-cdn.alpinelinux.org/alpine/edge/main /etc/apk/repositories \
-              && echo https://dl-cdn.alpinelinux.org/alpine/edge/community >> /etc/apk/repositories \
+            -e REV="$GITHUB_SHA" -e ARCH="${{ matrix.arch }}" alpine:edge sh -c 'printf "%s\n" https://dl-cdn.alpinelinux.org/alpine/edge/main https://dl-cdn.alpinelinux.org/alpine/edge/community > /etc/apk/repositories \
               && exec sh "$@"' sh /source/packaging/alpine/smoke.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
