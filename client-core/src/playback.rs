@@ -52,9 +52,9 @@ impl<W: Write> Playback<W> {
         let mut written = 0;
         if after_loss {
             // One 20 ms frame: the output's length sets how much Opus conceals.
-            if let Ok(frames) = self
-                .decoder
-                .decode(&[], &mut self.pcm[..LOST_FRAMES * CHANNELS], false)
+            if let Ok(frames) =
+                self.decoder
+                    .decode(&[], &mut self.pcm[..LOST_FRAMES * CHANNELS], false)
             {
                 written += self.write(frames, muted)?;
             }
@@ -111,7 +111,11 @@ pub fn play<W: Write>(
                     playback = Some(Playback::new(open()?)?);
                 }
                 let playing = playback.as_mut().expect("opened above");
-                playing.push(&packet.data, packet.after_loss, muted.load(Ordering::SeqCst))?;
+                playing.push(
+                    &packet.data,
+                    packet.after_loss,
+                    muted.load(Ordering::SeqCst),
+                )?;
                 played(playing.packets());
             }
             AudioPoll::Timeout => {}
@@ -136,12 +140,8 @@ mod tests {
     }
 
     fn encode(packets: usize) -> Vec<Vec<u8>> {
-        let mut encoder = opus::Encoder::new(
-            RATE,
-            opus::Channels::Stereo,
-            opus::Application::Audio,
-        )
-        .unwrap();
+        let mut encoder =
+            opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio).unwrap();
         let mut phase = 0.0;
         (0..packets)
             .map(|_| encoder.encode_vec(&tone(960, &mut phase), 4000).unwrap())
@@ -149,8 +149,10 @@ mod tests {
     }
 
     fn peak(pcm: &[u8]) -> i32 {
-        pcm.chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() as i32)
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b).unsigned_abs() as i32)
             .max()
             .unwrap_or(0)
     }

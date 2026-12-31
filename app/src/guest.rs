@@ -210,7 +210,10 @@ mod tests {
         {
             let mut output = Output::new(true, &mut out, &mut err);
             output.note("streaming Title (app)");
-            output.json(&report(&InputState::NotRequested, &AudioState::NotRequested));
+            output.json(&report(
+                &InputState::NotRequested,
+                &AudioState::NotRequested,
+            ));
             output.note("Software H264 via OpenH264: (1, 1) 30.0 fps");
             output.note("connected to the host");
         }

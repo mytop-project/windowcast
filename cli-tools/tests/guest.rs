@@ -267,7 +267,9 @@ fn a_granted_application_window_plays_real_sound_and_takes_input_only_for_its_st
             pressed: true,
         })
         .unwrap();
-    wait_for("input at the host", || rig.inputs.lock().unwrap().len() >= 2);
+    wait_for("input at the host", || {
+        rig.inputs.lock().unwrap().len() >= 2
+    });
     std::thread::sleep(Duration::from_millis(300));
     let got = rig.inputs.lock().unwrap().clone();
     assert_eq!(got.len(), 2, "unexpected input: {got:?}");
@@ -286,7 +288,9 @@ fn revoking_the_grant_ends_the_session_its_sound_and_its_input() {
     stream(&session);
     play(&session, 10);
     session.send_input(pointer(WINDOW.0)).unwrap();
-    wait_for("input at the host", || !rig.inputs.lock().unwrap().is_empty());
+    wait_for("input at the host", || {
+        !rig.inputs.lock().unwrap().is_empty()
+    });
     let delivered = rig.inputs.lock().unwrap().len();
 
     // The host's owner withdraws consent; pairing is untouched.

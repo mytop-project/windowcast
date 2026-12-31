@@ -37,9 +37,9 @@
 mod autostart;
 mod client;
 mod config;
-mod gui;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod guest;
+mod gui;
 mod host;
 mod instance;
 mod platform;
@@ -343,8 +343,7 @@ fn show_window(
     #[cfg(target_os = "linux")]
     let mut last_status = None;
     #[cfg(target_os = "linux")]
-    let player_missing = as_guest
-        && !guest::player_available(std::env::var_os("PATH").as_deref());
+    let player_missing = as_guest && !guest::player_available(std::env::var_os("PATH").as_deref());
     while client.streaming() {
         std::thread::sleep(Duration::from_millis(200));
         // A guest window's sound and input, as one JSON line each time

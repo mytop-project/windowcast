@@ -13,7 +13,7 @@ use crate::{KdeSource, LinuxSource, Options};
 
 /// The seat's windows, through the compositor's own way of sharing them.
 pub enum SeatSource {
-    Kde(KdeSource),
+    Kde(Box<KdeSource>),
     Ext(Box<LinuxSource>),
 }
 
@@ -25,9 +25,9 @@ impl SeatSource {
         let choice = std::env::var("WINDOWCAST_LINUX_CAPTURE").unwrap_or_default();
         match choice.as_str() {
             "ext" => Ok(SeatSource::Ext(Box::new(LinuxSource::new(options)))),
-            "kde" => KdeSource::new(options).map(SeatSource::Kde),
+            "kde" => KdeSource::new(options).map(|kde| SeatSource::Kde(Box::new(kde))),
             _ => match KdeSource::new(options.clone()) {
-                Ok(kde) => Ok(SeatSource::Kde(kde)),
+                Ok(kde) => Ok(SeatSource::Kde(Box::new(kde))),
                 Err(reason) => {
                     if is_kde() {
                         // KWin is running but turned the agent away: say
