@@ -75,9 +75,10 @@ jobs:
           cargo build --release \
             -p windowcast-agent-linux --bin windowcast-agent-linux \
             -p windowcast-app --bin windowcast-app \
-            -p windowcast-cli-tools --bin windowcast-client --bin windowcast-testhost
+            -p windowcast-cli-tools --bin windowcast-client --bin windowcast-testhost \
+            -p onii-windowcast
           mkdir bins
-          for b in windowcast-agent-linux windowcast-app windowcast-client windowcast-testhost; do
+          for b in windowcast-agent-linux windowcast-app windowcast-client windowcast-testhost libonii_windowcast.so; do
             cp "target/release/$b" bins/
           done
 
@@ -93,8 +94,7 @@ jobs:
       - name: The .deb installs on a clean Ubuntu, ships its unit disabled, and removes cleanly
         run: |
           set -eu
-          dpkg-deb -I linux/*.deb
-          dpkg-deb -c linux/*.deb
+          for deb in linux/*.deb; do dpkg-deb -I "$deb"; dpkg-deb -c "$deb"; done
           docker run --rm -v "$PWD/linux:/pkg:ro" -v "$PWD/packaging/linux/test_viewer.sh:/tests/test_viewer.sh:ro" ubuntu:24.04 sh -c '
             set -eu
             apt-get update -qq
@@ -107,6 +107,9 @@ jobs:
             test -f /usr/share/applications/windowcast.desktop
             if [ -e /etc/systemd/user/graphical-session.target.wants/windowcast-agent.service ]; then echo "the unit is enabled"; exit 1; fi
             sh /tests/test_viewer.sh --installed
+            # The shared library (tracker #1035): found by the loader under its soname.
+            ldconfig -p | grep -F libonii-windowcast.so.
+            test -f /usr/include/onii-windowcast.h
             apt-get remove -y -qq windowcast
             for f in /usr/bin/windowcast-app /usr/lib/systemd/user/windowcast-agent.service /usr/share/applications/windowcast.desktop; do
               if [ -e "$f" ]; then echo "left behind: $f"; exit 1; fi
@@ -126,6 +129,8 @@ jobs:
             done
             test -f /usr/lib/systemd/user/windowcast-agent.service
             sh /tests/test_viewer.sh --installed
+            ldconfig -p | grep -F libonii-windowcast.so.
+            test -f /usr/include/onii-windowcast.h
             rpm -e windowcast
             if [ -e /usr/bin/windowcast-app ]; then echo "left behind"; exit 1; fi'
 

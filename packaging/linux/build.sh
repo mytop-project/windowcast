@@ -3,12 +3,14 @@
 #
 #   packaging/linux/build.sh --arch x86_64 --bins DIR --out DIR [--version V] [--release R]
 #
-# DIR holds the four programs built for that architecture.
+# DIR holds the four programs built for that architecture, and libonii_windowcast.so (the shared library,
+# packaged on its own as libonii-windowcast<ABI>, mytop-project/tracker#1035).
 # In OUT it leaves, named for the architecture and the version:
 #   windowcast-linux-<arch>.tar.zst      the portable tarball
 #   windowcast-linux-<arch>.run          one runnable file (uruntime + squashfs)
 #   windowcast_<ver>-<rel>_<amd64|arm64>.deb
 #   windowcast-<ver>-<rel>.<x86_64|aarch64>.rpm
+#   libonii-windowcast<abi>_<ver>-<rel>_<amd64|arm64>.deb and libonii-windowcast<abi>-<ver>-<rel>.<arch>.rpm
 # plus install.sh and uninstall.sh as they are, for `curl | sh`.
 #
 # Needs GNU tar, zstd, mksquashfs (squashfs-tools), curl and sha256sum. nfpm and
@@ -48,18 +50,21 @@ while [ $# -gt 0 ]; do
     shift 2
 done
 case $ARCH in
-x86_64) NFPM_ARCH=amd64 NFPM_DL=x86_64 RPM_ARCH=x86_64 ;;
-aarch64) NFPM_ARCH=arm64 NFPM_DL=arm64 RPM_ARCH=aarch64 ;;
+x86_64) NFPM_ARCH=amd64 NFPM_DL=x86_64 RPM_ARCH=x86_64 DEB_MULTIARCH=x86_64-linux-gnu ;;
+aarch64) NFPM_ARCH=arm64 NFPM_DL=arm64 RPM_ARCH=aarch64 DEB_MULTIARCH=aarch64-linux-gnu ;;
 *) die "--arch is x86_64 or aarch64" ;;
 esac
 [ -d "$BINDIR" ] || die "--bins DIR is needed"
 [ -n "$OUT" ] || die "--out DIR is needed"
 for b in $BINS; do [ -x "$BINDIR/$b" ] || die "$BINDIR/$b is missing or not executable"; done
+[ -f "$BINDIR/libonii_windowcast.so" ] || die "$BINDIR/libonii_windowcast.so is missing"
 if [ -z "$VERSION" ]; then
     VERSION=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' "$root/Cargo.toml" | head -n1)
 fi
 [ -n "$VERSION" ] || die "no version: pass --version"
 FULL=$VERSION-$RELEASE
+# The shared library's ABI: the major version, or in 0.x the minor (its soname, abi/build.rs).
+case $VERSION in 0.*) ABI=0.$(echo "$VERSION" | cut -d. -f2) ;; *) ABI=${VERSION%%.*} ;; esac
 
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -137,6 +142,28 @@ done
 if grep -q '\${' "$WORK/nfpm.yaml"; then die "nfpm.yaml has a variable build.sh does not fill"; fi
 "$TOOLS/nfpm" package --config "$WORK/nfpm.yaml" --packager deb --target "$OUT/${NAME}_${FULL}_$NFPM_ARCH.deb"
 "$TOOLS/nfpm" package --config "$WORK/nfpm.yaml" --packager rpm --target "$OUT/$NAME-$FULL.$RPM_ARCH.rpm"
+
+# ---- 4. the shared library, a package of its own ----------------------------
+L=$WORK/libstage
+mkdir -p "$L/lib" "$L/include"
+install -m 755 "$BINDIR/libonii_windowcast.so" "$L/lib/libonii-windowcast.so.$ABI"
+readelf -d "$L/lib/libonii-windowcast.so.$ABI" | grep -qF "Library soname: [libonii-windowcast.so.$ABI]" ||
+    die "libonii_windowcast.so does not carry the soname libonii-windowcast.so.$ABI"
+install -m 644 "$root/abi/onii-windowcast.h" "$L/include/onii-windowcast.h"
+install -m 644 "$root/LICENSE" "$L/LICENSE"
+printf '#!/bin/sh\nldconfig 2>/dev/null || true\n' >"$P/ldconfig.sh"
+chmod 755 "$P/ldconfig.sh"
+LIB_GLIBC_MIN=$(grep -aoE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' "$L/lib/libonii-windowcast.so.$ABI" | sed 's/GLIBC_//' | sort -Vu | tail -n1)
+[ -n "$LIB_GLIBC_MIN" ] || LIB_GLIBC_MIN=2.17
+export ABI DEB_MULTIARCH LIB_GLIBC_MIN STAGE="$L"
+cp "$here/nfpm-libonii-windowcast.yaml" "$WORK/nfpm-lib.yaml"
+for v in NFPM_ARCH PKG_VERSION PKG_RELEASE STAGE PKGFILES ABI DEB_MULTIARCH LIB_GLIBC_MIN; do
+    sed -i "s|\${$v}|$(printenv "$v")|g" "$WORK/nfpm-lib.yaml"
+done
+# shellcheck disable=SC2016
+if grep -q '\${' "$WORK/nfpm-lib.yaml"; then die "nfpm-libonii-windowcast.yaml has a variable build.sh does not fill"; fi
+"$TOOLS/nfpm" package --config "$WORK/nfpm-lib.yaml" --packager deb --target "$OUT/libonii-windowcast${ABI}_${FULL}_$NFPM_ARCH.deb"
+"$TOOLS/nfpm" package --config "$WORK/nfpm-lib.yaml" --packager rpm --target "$OUT/libonii-windowcast$ABI-$FULL.$RPM_ARCH.rpm"
 
 # ---- the scripts as they are, for `curl | sh` ------------------------------
 install -m 755 "$here/install.sh" "$here/uninstall.sh" "$OUT/"
