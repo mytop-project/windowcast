@@ -837,11 +837,13 @@ mod tests {
                 out
             };
             let (ch, hh) = (hello(client), hello(host));
+            // Five bytes, the trailing nul included, as before.
+            const LABEL: &[u8] = b"test\0";
             let binding = [0u8; 32];
             let desc = b"v=0";
             let n = onii_wc_transcript(
-                b"test\0".as_ptr(),
-                5,
+                LABEL.as_ptr(),
+                LABEL.len(),
                 0,
                 &ch,
                 &hh,
@@ -853,8 +855,8 @@ mod tests {
             );
             let mut t = vec![0u8; n as usize];
             onii_wc_transcript(
-                b"test\0".as_ptr(),
-                5,
+                LABEL.as_ptr(),
+                LABEL.len(),
                 0,
                 &ch,
                 &hh,
