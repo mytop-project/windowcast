@@ -62,7 +62,7 @@ Microphone back to the host: the client attaches a microphone track,
 | Item | State |
 | --- | --- |
 | Per-window host audio, Linux and Windows | Built. |
-| Whole-desktop audio | **Not built**; per-window capture does not cover a monitor. Needs a sink-monitor source for the desktop stream. |
+| Whole-desktop audio | Built on Linux after this note was written (`DesktopAudio`, explicit Desktop grant only; see BACKENDS.md). Not built on Windows. |
 | Microphone back | Built, but on `main` the host takes a client's microphone with **no policy check** (`receive_microphone` ignores `decision`). `review/ci-whole-desktop` passes `decision.input != Some(false)` into it; this should land. |
 | Jitter handling | Ordering was not done anywhere: the transport reports a loss flag, the Windows player keeps a sample queue. New: `client-core/src/jitter.rs`, a tested reorder/loss/late buffer any player can use (not wired into a player yet). |
 | Android / other players | Not covered here; they poll `next_audio` themselves. |

@@ -100,9 +100,11 @@ Start the monitor stream. Checks:
 ## 7. Audio
 
 - Play a known tone on the host. The viewer plays it; its level follows the
-  host's. Whole-desktop audio is not written yet (the Linux agent captures one
-  window's audio), so until it is, record "no audio" as the result; do not
-  substitute a window's sound.
+  host's. Whole-desktop audio plays only for a stream granted Desktop
+  explicitly, from the default playback sink's monitor (see BACKENDS.md). CI runs an
+  isolated-sink fixture, but no run on real hardware has been
+  recorded: record what you hear here, and "no audio" if the grant was not
+  given. Do not substitute a window's sound.
 - Stopping the stream stops the audio; muting the viewer does not stop the
   stream.
 
