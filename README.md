@@ -60,14 +60,14 @@ windowcast is early. The identity, pairing and protocol pieces are real and test
 
 | | Windows host | Linux host |
 |---|---|---|
-| Stream a window (H.264, H.265, AV1 tracks) | yes, GPU or software encoding | yes, Wayland (sway 1.11 and wlroots 0.19 or later), OpenH264 |
+| Stream a window (H.264, H.265, AV1 tracks) | yes, GPU or software encoding | yes, Wayland (sway 1.11 and wlroots 0.19 or later, KDE Plasma), GPU through FFmpeg (NVENC, VA-API, AMF) or OpenH264 |
 | Window sound | yes | yes |
 | Input and clipboard | yes | pointer and keys under sway; clipboard text when sharing is turned on |
 | Gamepads (up to four, as Xbox 360 pads) | through ViGEmBus | through uinput |
 
 Clients: the Windows client decodes with Media Foundation and sends pointer and keys back. The Android library and viewer decode with MediaCodec.
 
-Not done: a capture test on a real Mac and input on macOS hosts, rumble tested on physical controllers, GPU encoding on Linux, and a microphone from the Linux client. The Android library builds in CI for arm64-v8a and x86_64 but has not yet been run on a device.
+Not done: a capture test on a real Mac and input on macOS hosts, rumble tested on physical controllers, GPU encoding on Linux tested on a real GPU (CI has none), and a microphone from the Linux client. The Android library builds in CI for arm64-v8a and x86_64 but has not yet been run on a device.
 
 The full crate-by-crate list is in [docs/OVERVIEW.md](docs/OVERVIEW.md), and the backend design is in [docs/BACKENDS.md](docs/BACKENDS.md).
 

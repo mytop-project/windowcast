@@ -17,6 +17,7 @@ members = [
     "record",
     "bud",
     "host-core",
+    "ffmpeg",
     "client-core",
     "agent-linux",
     "agent-android",

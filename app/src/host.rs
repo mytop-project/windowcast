@@ -304,7 +304,7 @@ impl HostRole {
     ) -> Result<Arc<Self>, String> {
         let settings = store.get().host;
         let agent = platform::open_agent(&settings)?;
-        let encoders = platform::encoders();
+        let encoders = platform::encoders(&settings);
         let config = HostConfig {
             listen: listen.clone(),
             pairing: settings.pairing,

@@ -67,6 +67,10 @@ pub struct HostSettings {
     pub pairing: bool,
     /// The agent's encoder option (`auto`, `nvenc`, `quicksync`, ...).
     pub encoder: String,
+    /// Linux: which FFmpeg the GPU encoders come from: `auto` (the
+    /// system's, then the one bundled with windowcast), `system`,
+    /// `bundled`, or a folder holding libavcodec and libavutil.
+    pub ffmpeg: String,
     /// Offer only this codec (`H264`, `H265`, `Av1`); empty offers all.
     pub codec: String,
     pub fps: u32,
@@ -116,6 +120,7 @@ impl Default for HostSettings {
             listen: "0.0.0.0:47100".into(),
             pairing: true,
             encoder: "auto".into(),
+            ffmpeg: "auto".into(),
             codec: String::new(),
             fps: 30,
             bitrate_mbps: 8.0,

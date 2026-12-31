@@ -517,6 +517,8 @@ dependencies = [
  "cexpr",
  "clang-sys",
  "itertools",
+ "log",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -7952,6 +7954,7 @@ dependencies = [
  "wayland-scanner",
  "windowcast-cli-tools",
  "windowcast-client-core",
+ "windowcast-ffmpeg",
  "windowcast-host",
  "windowcast-identity",
  "windowcast-protocol",
@@ -8107,6 +8110,15 @@ name = "windowcast-fec"
 version = "0.40.1"
 dependencies = [
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "windowcast-ffmpeg"
+version = "0.40.1"
+dependencies = [
+ "bindgen 0.72.1",
+ "libloading",
+ "pkg-config",
 ]
 
 [[package]]

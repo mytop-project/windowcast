@@ -50,6 +50,8 @@ overrides:
       # `pacat`: plays a viewed window's sound for `windowcast-viewer --audio`.
       - pulseaudio-utils
     recommends:
+      # FFmpeg for GPU encoding; any of libavcodec 58 to 62 is taken.
+      - libavcodec62 | libavcodec61 | libavcodec60 | libavcodec59 | libavcodec58
       - libgl1
       - libegl1
       - libwayland-client0
@@ -66,6 +68,8 @@ overrides:
       # `pacat`, for window sound (see the deb above).
       - pulseaudio-utils
     recommends:
+      # FFmpeg for GPU encoding, as for the .deb.
+      - (libavcodec.so.62()(64bit) or libavcodec.so.61()(64bit) or libavcodec.so.60()(64bit) or libavcodec.so.59()(64bit) or libavcodec.so.58()(64bit))
       - mesa-libGL
       - mesa-libEGL
       - libwayland-client
