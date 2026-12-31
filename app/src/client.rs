@@ -165,6 +165,9 @@ pub struct ClientSnapshot {
     pub address: Option<String>,
     pub host_id: Option<String>,
     pub paired: bool,
+    /// What the host's older Windowcast leaves out of this session
+    /// (mytop-project/tracker#1035), empty when it speaks this build's newest.
+    pub features_off: Vec<&'static str>,
     pub rtt_ms: Option<f64>,
     pub connecting: bool,
     pub error: Option<String>,
@@ -1251,6 +1254,7 @@ impl ClientRole {
             address: state.address.clone(),
             host_id: session.map(|s| s.host_id().to_owned()),
             paired: session.is_some_and(|s| s.paired()),
+            features_off: session.map(|s| s.features_off()).unwrap_or_default(),
             rtt_ms: session
                 .and_then(|s| s.round_trip())
                 .map(|d| d.as_secs_f64() * 1000.0),

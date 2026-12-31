@@ -47,8 +47,8 @@ use windowcast_transport::remote::{
     self, Answer, Directory, RemoteConfig, RemotePeers, Syncthing, CONNECT_WITHIN,
 };
 use windowcast_transport::{
-    connect, connect_at, retry_version, AudioPacket, AudioTrack, ClientCredential, RemoteAudio,
-    RemoteTrack, RemoteWindow, Session, TransportError, WindowFrame,
+    connect_at, retry_version, AudioPacket, AudioTrack, ClientCredential, RemoteAudio, RemoteTrack,
+    RemoteWindow, Session, TransportError, WindowFrame,
 };
 
 /// Frames queued per window before the client is considered behind. When
@@ -138,6 +138,19 @@ pub enum ClientError {
     /// user and launch again with it ([`ClientSession::launch_with_password`]).
     #[error("Remote Desktop needs the Windows password of {0}")]
     PasswordNeeded(String),
+}
+
+impl ClientError {
+    /// The protocol version to connect again with, after an attempt that
+    /// offered `offered` failed because an older host that speaks only that
+    /// version refused it; `None` for any other failure
+    /// (mytop-project/tracker#1035).
+    pub fn retry_version(&self, offered: u16) -> Option<u16> {
+        match self {
+            ClientError::Transport(e) => retry_version(e, offered),
+            _ => None,
+        }
+    }
 }
 
 /// How a client signs in to a host with an account (docs/ACCOUNTS.md).
@@ -354,16 +367,35 @@ impl Client {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
     {
+        self.connect_over_at(stream, conduit, windowcast_protocol::PROTOCOL_VERSION)
+    }
+
+    /// [`Self::connect_over`] offering protocol `version`. The stream is the
+    /// caller's, so this cannot dial again by itself: when an older host
+    /// that speaks only one version refuses the offer,
+    /// [`ClientError::retry_version`] gives the version to open a new
+    /// stream and conduit with and call this again
+    /// (mytop-project/tracker#1035).
+    pub fn connect_over_at<S>(
+        &self,
+        stream: S,
+        conduit: windowcast_transport::conduit::Conduit,
+        version: u16,
+    ) -> Result<ClientSession, ClientError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+    {
         let trusted = self.trust.lock().expect("trust store").clone();
         let identity = Arc::clone(&self.identity);
         let established = self.runtime.block_on(async {
             let session = Session::over_conduit(conduit).await?;
             Ok::<_, ClientError>(
-                connect(
+                connect_at(
                     stream,
                     session,
                     &identity,
                     ClientCredential::Pinned(&trusted),
+                    version,
                 )
                 .await?,
             )
@@ -574,35 +606,47 @@ impl Client {
                 ));
             }
             let deadline = std::time::Instant::now() + within;
-            let stream = loop {
-                let mut last = None;
-                for endpoint in &endpoints {
-                    match rendezvous.connect(*endpoint, Duration::from_secs(4)).await {
-                        Ok(stream) => {
-                            last = Some(Ok(stream));
-                            break;
+            let mut offered = windowcast_protocol::PROTOCOL_VERSION;
+            loop {
+                let stream = loop {
+                    let mut last = None;
+                    for endpoint in &endpoints {
+                        match rendezvous.connect(*endpoint, Duration::from_secs(4)).await {
+                            Ok(stream) => {
+                                last = Some(Ok(stream));
+                                break;
+                            }
+                            Err(e) => last = Some(Err(e)),
                         }
-                        Err(e) => last = Some(Err(e)),
                     }
-                }
-                match last {
-                    Some(Ok(stream)) => break stream,
-                    Some(Err(e)) if std::time::Instant::now() >= deadline => {
-                        return Err(ClientError::NotFound(host_id.to_owned(), e.to_string()));
+                    match last {
+                        Some(Ok(stream)) => break stream,
+                        Some(Err(e)) if std::time::Instant::now() >= deadline => {
+                            return Err(ClientError::NotFound(host_id.to_owned(), e.to_string()));
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                }
-            };
-            let session = Session::away(&config.stun_names()).await?;
-            Ok::<_, ClientError>(
-                connect(
+                };
+                let session = Session::away(&config.stun_names()).await?;
+                match connect_at(
                     stream,
                     session,
                     &identity,
                     ClientCredential::Pinned(&trusted),
+                    offered,
                 )
-                .await?,
-            )
+                .await
+                {
+                    Ok(established) => return Ok::<_, ClientError>(established),
+                    // An older host that speaks only one version refused the
+                    // offer: through the same rendezvous once more at its
+                    // version (mytop-project/tracker#1035).
+                    Err(e) => match retry_version(&e, offered) {
+                        Some(version) => offered = version,
+                        None => return Err(e.into()),
+                    },
+                }
+            }
         })?;
         Ok(self.started(established, None))
     }

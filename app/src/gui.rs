@@ -901,6 +901,16 @@ impl App {
                             client.disconnect();
                         }
                     });
+                    if !snapshot.features_off.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "Some features are off because host {} runs an older Windowcast: {}.",
+                                short(snapshot.host_id.as_deref().unwrap_or("")),
+                                snapshot.features_off.join(", ")
+                            ))
+                            .weak(),
+                        );
+                    }
                 } else if snapshot.connecting {
                     ui.label("Connecting...");
                 } else {

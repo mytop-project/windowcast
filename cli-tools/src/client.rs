@@ -63,6 +63,15 @@ fn main() {
     } else {
         println!("connected to host {}", session.host_id());
     }
+    let off = session.features_off();
+    if !off.is_empty() {
+        println!(
+            "Some features are off because host {} runs an older Windowcast (protocol {}): {}.",
+            session.host_id(),
+            session.protocol_version(),
+            off.join(", ")
+        );
+    }
 
     session
         .request_windows()
