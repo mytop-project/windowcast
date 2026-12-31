@@ -731,7 +731,10 @@ async fn run_control_channel(
                     Some(bridge) => conduit::rewrite_candidates(&sdp, bridge),
                     None => sdp,
                 };
-                if let Err(e) = answer_renegotiation(&*pc, &*channel, sdp, protocol.load(Ordering::Relaxed)).await {
+                if let Err(e) =
+                    answer_renegotiation(&*pc, &*channel, sdp, protocol.load(Ordering::Relaxed))
+                        .await
+                {
                     tracing::warn!("renegotiation answer failed: {e}");
                 }
             }

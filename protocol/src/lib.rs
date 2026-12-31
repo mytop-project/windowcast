@@ -1088,7 +1088,10 @@ mod tests {
                 nonce: [2; 32],
                 mode: ConnectMode::Resume,
             };
-            assert_eq!(decode_signal(&encode_signal(&hello).unwrap()).unwrap(), hello);
+            assert_eq!(
+                decode_signal(&encode_signal(&hello).unwrap()).unwrap(),
+                hello
+            );
         }
     }
 

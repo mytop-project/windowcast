@@ -203,7 +203,9 @@ async fn a_host_too_new_for_this_build_says_to_update_this_device() {
     ));
     assert_eq!(retry_version(&error, PROTOCOL_VERSION), None);
     if let TransportError::Protocol(inner) = &error {
-        assert!(inner.to_string().contains("Update Windowcast on this device"));
+        assert!(inner
+            .to_string()
+            .contains("Update Windowcast on this device"));
     }
 }
 
@@ -236,9 +238,10 @@ async fn a_client_older_than_the_minimum_is_refused_without_the_hosts_identity()
             .unwrap();
         read_message(&mut stream).await
     };
-    let (host, reply) = tokio::time::timeout(TEST_TIMEOUT, async { tokio::join!(host, old_client) })
-        .await
-        .unwrap();
+    let (host, reply) =
+        tokio::time::timeout(TEST_TIMEOUT, async { tokio::join!(host, old_client) })
+            .await
+            .unwrap();
     assert!(matches!(
         host,
         Err(TransportError::Protocol(ProtocolError::VersionMismatch { found, .. }))

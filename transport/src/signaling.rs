@@ -193,7 +193,13 @@ where
 {
     tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        connect_inner(&mut stream, &session, identity, credential, version.min(PROTOCOL_VERSION)),
+        connect_inner(
+            &mut stream,
+            &session,
+            identity,
+            credential,
+            version.min(PROTOCOL_VERSION),
+        ),
     )
     .await
     .map_err(|_| TransportError::Timeout)?
