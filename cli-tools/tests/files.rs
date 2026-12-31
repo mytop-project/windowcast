@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::TestPatternSource;
 use windowcast_client::{Client, ClientError, ClientSession};
 use windowcast_host::chat::{ChatHub, ChatSink};
 use windowcast_host::command::{CommandAuthorizer, PairedDevices, Principal};
 use windowcast_host::files::Shares;
 use windowcast_host::{HostConfig, HostControl};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::command::ChannelKind;
 
 fn temp_dir(name: &str) -> PathBuf {

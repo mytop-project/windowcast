@@ -115,6 +115,11 @@ fn parse() -> Args {
 }
 
 fn main() {
+    // The shared library this program links must be new enough (mytop-project/tracker#1035).
+    if let Some(problem) = onii_windowcast_rs::library_problem("Windowcast") {
+        eprintln!("{problem}");
+        std::process::exit(1);
+    }
     let command: Vec<String> = std::env::args().skip(1).collect();
     if command.first().map(String::as_str) == Some("secure-screen") {
         if let Err(error) = secure_screen::run(&command[1..]) {
@@ -136,10 +141,7 @@ fn main() {
         return;
     }
     let args = parse();
-    let data_dir = args
-        .data_dir
-        .clone()
-        .unwrap_or_else(windowcast_identity::app_dir);
+    let data_dir = args.data_dir.clone().unwrap_or_else(app_dir);
     if let Err(e) = std::fs::create_dir_all(&data_dir) {
         eprintln!("cannot use {}: {e}", data_dir.display());
         std::process::exit(1);
@@ -401,7 +403,7 @@ fn run_guest(command: &[String]) -> Result<(), String> {
             address, requested, ..
         } => (*address, *requested),
     };
-    let dir = windowcast_identity::app_dir();
+    let dir = app_dir();
     let client = client::ClientRole::start(Arc::new(Store::load(&dir)), &dir)?;
     client.connect_guest(address, requested)?;
     let windows = client.wait_for_windows(Duration::from_secs(10));
@@ -430,4 +432,15 @@ fn run_guest(command: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// windowcast's own folder on this computer (`%APPDATA%\windowcast\app` on
+/// Windows, else `$XDG_CONFIG_HOME/windowcast/app` or `~/.config/windowcast/app`):
+/// the folder holding the shared library's computer folder, so the host's
+/// identity lives where every program that hosts looks for it.
+fn app_dir() -> std::path::PathBuf {
+    let host = onii_windowcast_rs::computer_dir();
+    host.parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or(host)
 }

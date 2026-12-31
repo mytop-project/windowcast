@@ -107,6 +107,19 @@ pub fn check_version() -> Result<(), (u8, u8, u8)> {
     }
 }
 
+/// What to tell the person when the installed library is older than this program needs (tracker #1035,
+/// 7.4), or `None` when it is new enough. `app` names the program, as the person knows it. Call it first
+/// thing at start.
+pub fn library_problem(app: &str) -> Option<String> {
+    let (major, minor, patch) = check_version().err()?;
+    let need = REQUIRED_VERSION;
+    Some(format!(
+        "{app} needs the Onii Rainbow Windowcast library {}.{} or newer, and this device has {major}.{minor}.{patch}. Update Onii Rainbow libraries.",
+        (need >> 16) & 0xff,
+        (need >> 8) & 0xff,
+    ))
+}
+
 /// A device's public identity: its Ed25519 public key.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PeerId(pub [u8; 32]);
@@ -158,6 +171,13 @@ impl fmt::Debug for PeerId {
 
 /// A device's persistent Ed25519 identity, held by the library.
 pub struct Identity(NonNull<sys::OniiWcIdentity>);
+
+impl fmt::Debug for Identity {
+    /// The public half only.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Identity({})", self.peer_id().to_hex())
+    }
+}
 
 // The library's identity is an immutable key; its functions take it by const pointer.
 unsafe impl Send for Identity {}
@@ -250,6 +270,13 @@ pub fn computer_dir() -> PathBuf {
 pub struct TrustStore(NonNull<sys::OniiWcTrust>);
 
 unsafe impl Send for TrustStore {}
+// Only pin and revoke change the store, and they take `&mut self`; the rest only read it.
+unsafe impl Sync for TrustStore {}
+
+/// The file the computer's host keeps its identity in, inside [`computer_dir`] or a host's data folder.
+pub const HOST_IDENTITY_FILE: &str = "agent-identity.key";
+/// The file the computer's host keeps the clients it trusts in, beside [`HOST_IDENTITY_FILE`].
+pub const HOST_TRUST_FILE: &str = "agent-trusted-clients";
 
 impl TrustStore {
     /// An empty trust store.
@@ -274,8 +301,9 @@ impl TrustStore {
         code(unsafe { sys::onii_wc_trust_save(self.0.as_ptr(), path.as_ptr()) })
     }
 
-    /// Trusts `peer`.
-    pub fn pin(&mut self, peer: &PeerId) {
+    /// Trusts `peer` (given by value or by reference).
+    pub fn pin(&mut self, peer: impl std::borrow::Borrow<PeerId>) {
+        let peer = peer.borrow();
         unsafe { sys::onii_wc_trust_pin(self.0.as_ptr(), peer.0.as_ptr()) };
     }
 
@@ -313,6 +341,22 @@ impl TrustStore {
 impl Default for TrustStore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Clone for TrustStore {
+    fn clone(&self) -> Self {
+        let mut copy = TrustStore::new();
+        for peer in self.peers() {
+            copy.pin(&peer);
+        }
+        copy
+    }
+}
+
+impl fmt::Debug for TrustStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.peers()).finish()
     }
 }
 
@@ -385,6 +429,13 @@ impl Drop for Pairing {
 
 /// The key a finished PIN exchange derived; wiped when dropped.
 pub struct SessionKey(NonNull<sys::OniiWcSessionKey>);
+
+impl fmt::Debug for SessionKey {
+    /// Never the key itself.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionKey(..)")
+    }
+}
 
 unsafe impl Send for SessionKey {}
 unsafe impl Sync for SessionKey {}

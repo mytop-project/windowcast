@@ -18,12 +18,12 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_agent_windows::encoder::{self, EncoderChoice};
 use windowcast_agent_windows::{Options, WindowsSource};
 use windowcast_cli_tools::H264Check;
 use windowcast_client::{Client, Event, FramePoll};
 use windowcast_host::HostConfig;
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{StreamLimits, VideoCodec, WindowId};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};

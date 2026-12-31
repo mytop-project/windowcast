@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use onii_windowcast_rs::PeerId;
 pub use windowcast_accounts::Account;
 use windowcast_accounts::Accounts;
-use windowcast_identity::PeerId;
 use windowcast_protocol::command::{
     data_messages, ChannelId, ChannelKind, CommandMessage, TerminalSize, MAX_CHANNELS, MAX_CHUNK,
 };

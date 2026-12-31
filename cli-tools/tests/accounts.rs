@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_accounts::{oidc::ProviderConfig, Config, Policy, Rule};
 use windowcast_cli_tools::testpattern::{TestPatternSource, WINDOW};
 use windowcast_client::{Client, ClientError, ClientSession, Event, SignIn};
 use windowcast_host::command::{NoCommands, PairedDevices};
 use windowcast_host::{HostConfig, HostControl};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{SignInMethod, VideoCodec};
 
 const WAIT: Duration = Duration::from_secs(20);

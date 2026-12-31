@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::TestPatternSource;
 use windowcast_client::{Client, ClientError, ClientSession};
 use windowcast_host::command::{NoCommands, PairedDevices};
 use windowcast_host::{HostConfig, HostControl};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::command::TerminalSize;
 use windowcast_terminal::Terminal;
 

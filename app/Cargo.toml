@@ -17,7 +17,7 @@ windowcast-host = { path = "../host-core" }
 windowcast-discovery = { path = "../discovery" }
 windowcast-client-core = { path = "../client-core" }
 windowcast-terminal = { path = "../terminal" }
-windowcast-identity = { path = "../identity" }
+onii-windowcast-rs = { path = "../abi/bindings/rust" }
 windowcast-transport = { path = "../transport" }
 windowcast-rdp = { path = "../rdp" }
 windowcast-gamestream = { path = "../gamestream" }

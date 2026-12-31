@@ -31,10 +31,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, PeerId, TrustStore};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 use windowcast_accounts::oidc::{BrowserSignIn, DeviceSignIn, OidcError};
-use windowcast_identity::{Identity, PeerId, TrustStore};
 use windowcast_protocol::selection::{self, BackendRule};
 use windowcast_protocol::{
     AccountCredential, AccountOffer, BackendKind, ControlMessage, CursorImage, HandoffTarget,
@@ -106,7 +106,7 @@ pub enum ClientError {
     #[error("cannot reach {0}: {1}")]
     Unreachable(String, std::io::Error),
     #[error("identity or trust store: {0}")]
-    Identity(#[from] windowcast_identity::IdentityError),
+    Identity(#[from] onii_windowcast_rs::Error),
     #[error("i/o: {0}")]
     Io(#[from] std::io::Error),
     #[error("sound: {0}")]
@@ -545,7 +545,7 @@ impl Client {
     /// Whether `host_id` (hex) can be looked for away from the LAN: it is
     /// paired and told this client its discovery ID.
     pub fn reachable_away(&self, host_id: &str) -> bool {
-        windowcast_identity::PeerId::from_hex(host_id).is_ok_and(|peer| {
+        onii_windowcast_rs::PeerId::from_hex(host_id).is_ok_and(|peer| {
             self.trust.lock().expect("trust store").is_pinned(&peer)
                 && self.remote_hosts.get(&peer).is_some()
         })
@@ -574,7 +574,7 @@ impl Client {
         directory: &dyn Directory,
         within: Duration,
     ) -> Result<ClientSession, ClientError> {
-        let peer = windowcast_identity::PeerId::from_hex(host_id)?;
+        let peer = onii_windowcast_rs::PeerId::from_hex(host_id)?;
         let trusted = self.trust.lock().expect("trust store").clone();
         let host_discovery = self
             .remote_hosts
@@ -654,7 +654,7 @@ impl Client {
     /// Stops trusting the host whose identity is `host_id` (hex, as
     /// [`ClientSession::host_id`] gives it): it has to be paired again.
     pub fn forget(&self, host_id: &str) -> Result<(), ClientError> {
-        let peer = windowcast_identity::PeerId::from_hex(host_id)?;
+        let peer = onii_windowcast_rs::PeerId::from_hex(host_id)?;
         let mut trust = self.trust.lock().expect("trust store");
         trust.revoke(&peer);
         trust.save(&self.trust_path)?;
@@ -1099,7 +1099,7 @@ impl ClientSession {
     fn start(
         runtime: Arc<Runtime>,
         session: Session,
-        host: windowcast_identity::PeerId,
+        host: onii_windowcast_rs::PeerId,
         paired: bool,
         rendezvous: Rendezvous,
         host_ip: Option<std::net::IpAddr>,
@@ -2165,7 +2165,7 @@ async fn pump_events(
     shared: Arc<Shared>,
     events: mpsc::Sender<Event>,
     windows: Arc<Mutex<Vec<WindowInfo>>>,
-    (host, remote_hosts): (windowcast_identity::PeerId, Arc<RemotePeers>),
+    (host, remote_hosts): (onii_windowcast_rs::PeerId, Arc<RemotePeers>),
 ) {
     loop {
         let message = match session.recv_control().await {

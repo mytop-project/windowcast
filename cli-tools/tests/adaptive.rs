@@ -15,11 +15,11 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_client::{Client, ClientSession, FramePoll};
 use windowcast_host::quality::Quality;
 use windowcast_host::video::{OpenH264, Pacer};
 use windowcast_host::{EncodedFrame, FrameSource, HostConfig, HostControl, WindowSource};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{ContentHint, StreamQuality, VideoCodec, WindowId, WindowInfo};
 
 const WINDOW: WindowId = WindowId(7);

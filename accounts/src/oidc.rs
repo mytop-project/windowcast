@@ -29,10 +29,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use onii_windowcast_rs::PeerId;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use windowcast_identity::PeerId;
 use windowcast_protocol::OidcProviderInfo;
 
 use crate::{Account, CheckError, Method};

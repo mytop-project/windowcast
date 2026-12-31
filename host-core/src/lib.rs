@@ -11,6 +11,9 @@
 
 mod admission;
 pub mod audio;
+
+/// The start-up check of the shared identity library every host program links (mytop-project/tracker#1035).
+pub use onii_windowcast_rs::library_problem;
 pub mod chat;
 pub mod command;
 pub mod compat;
@@ -30,10 +33,10 @@ use std::time::{Duration, Instant};
 use admission::{Admission, AdmissionLease};
 pub use admission::{GrantValidator, StreamGrant};
 use bytes::Bytes;
+use onii_windowcast_rs::{Identity, PeerId, TrustStore};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use windowcast_accounts::{Account, Accounts, Decision, Registration, Registrations};
-use windowcast_identity::{Identity, PeerId, TrustStore};
 use windowcast_protocol::selection;
 use windowcast_protocol::{AccountCredential, OidcProviderInfo, SignInMethod};
 use windowcast_protocol::{
@@ -337,7 +340,7 @@ impl Pairing {
             failures: AtomicU32::new(0),
         });
         if open {
-            let pin = windowcast_pairing::generate_pin();
+            let pin = onii_windowcast_rs::generate_pin();
             show_pin(&pin);
             *pairing.pin.try_lock().expect("new pairing state") = Some(pin);
         } else {
@@ -352,7 +355,7 @@ impl Pairing {
 
     /// Shows a new PIN, replacing any current one.
     async fn reopen(&self) -> String {
-        let pin = windowcast_pairing::generate_pin();
+        let pin = onii_windowcast_rs::generate_pin();
         show_pin(&pin);
         *self.pin.lock().await = Some(pin.clone());
         self.failures.store(0, Ordering::SeqCst);
@@ -383,7 +386,7 @@ impl Pairing {
         let pairing = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(PAIRING_LOCKOUT).await;
-            let new_pin = windowcast_pairing::generate_pin();
+            let new_pin = onii_windowcast_rs::generate_pin();
             show_pin(&new_pin);
             *pairing.pin.lock().await = Some(new_pin);
             pairing.failures.store(0, Ordering::SeqCst);
@@ -554,12 +557,10 @@ impl HostControl {
     pub fn open(config: &HostConfig) -> std::io::Result<Arc<Self>> {
         std::fs::create_dir_all(&config.data_dir)?;
         let identity = Identity::load_or_generate(
-            &config
-                .data_dir
-                .join(windowcast_identity::HOST_IDENTITY_FILE),
+            &config.data_dir.join(onii_windowcast_rs::HOST_IDENTITY_FILE),
         )
         .map_err(std::io::Error::other)?;
-        let trust_path = config.data_dir.join(windowcast_identity::HOST_TRUST_FILE);
+        let trust_path = config.data_dir.join(onii_windowcast_rs::HOST_TRUST_FILE);
         let trust = TrustStore::load(&trust_path).map_err(std::io::Error::other)?;
         println!("host identity: {}", identity.peer_id());
         let discovery_id = windowcast_transport::remote::discovery_id(&identity).ok();
@@ -719,7 +720,7 @@ impl HostControl {
     /// admitted by the host's policy.
     async fn admitted(&self) -> TrustStore {
         let mut admitted = TrustStore::default();
-        let pinned: Vec<PeerId> = self.reload_trust().await.peers().copied().collect();
+        let pinned: Vec<PeerId> = self.reload_trust().await.peers();
         let registered: Vec<PeerId> = match self.accounts() {
             Some(_) => self
                 .registered()
@@ -807,12 +808,12 @@ impl HostControl {
 
     /// The clients this host trusts.
     pub async fn trusted(&self) -> Vec<PeerId> {
-        self.reload_trust().await.peers().copied().collect()
+        self.reload_trust().await.peers()
     }
 
     /// The trusted-client list as it is on disk now: droidtop-agent, on a
     /// computer running both, pins and revokes in the same list
-    /// (`windowcast_identity::computer_dir`).
+    /// (`onii_windowcast_rs::computer_dir`).
     async fn reload_trust(&self) -> TrustStore {
         let mut trust = self.trust.lock().await;
         match TrustStore::load(&self.trust_path) {
@@ -826,8 +827,8 @@ impl HostControl {
     /// now is not cut.
     pub async fn forget(&self, peer: &PeerId) -> std::io::Result<()> {
         let mut trust = self.trust.lock().await;
-        *trust = TrustStore::update(&self.trust_path, |t| t.revoke(peer))
-            .map_err(std::io::Error::other)?;
+        TrustStore::update(&self.trust_path, peer, false).map_err(std::io::Error::other)?;
+        *trust = TrustStore::load(&self.trust_path).map_err(std::io::Error::other)?;
         Ok(())
     }
 
@@ -1919,7 +1920,9 @@ impl Host {
 
     async fn pin_client(&self, peer: PeerId) {
         let mut trust = self.control.trust.lock().await;
-        match TrustStore::update(&self.control.trust_path, |t| t.pin(peer)) {
+        match TrustStore::update(&self.control.trust_path, &peer, true)
+            .and_then(|()| TrustStore::load(&self.control.trust_path))
+        {
             Ok(saved) => *trust = saved,
             Err(e) => {
                 trust.pin(peer);
@@ -3383,7 +3386,7 @@ mod serve_over_tests {
         let mut trusted = TrustStore::default();
         trusted.pin(client.peer_id());
         trusted
-            .save(&dir.join(windowcast_identity::HOST_TRUST_FILE))
+            .save(&dir.join(onii_windowcast_rs::HOST_TRUST_FILE))
             .unwrap();
         let control = HostControl::open(&HostConfig {
             listen: "127.0.0.1:0".into(),
@@ -3622,7 +3625,7 @@ mod embedded_stream_grant_tests {
         trusted.pin(expected.peer_id());
         trusted.pin(other.peer_id());
         trusted
-            .save(&dir.join(windowcast_identity::HOST_TRUST_FILE))
+            .save(&dir.join(onii_windowcast_rs::HOST_TRUST_FILE))
             .unwrap();
         let control = HostControl::open(&HostConfig {
             listen: "127.0.0.1:0".into(),
@@ -3769,7 +3772,7 @@ mod embedded_stream_grant_tests {
         let mut trust = TrustStore::default();
         trust.pin(viewer.peer_id());
         trust
-            .save(&dir.join(windowcast_identity::HOST_TRUST_FILE))
+            .save(&dir.join(onii_windowcast_rs::HOST_TRUST_FILE))
             .unwrap();
         let control = HostControl::open(&HostConfig {
             listen: "127.0.0.1:0".into(),
@@ -3909,7 +3912,7 @@ mod embedded_stream_grant_tests {
         trusted.pin(a.peer_id());
         trusted.pin(b.peer_id());
         trusted
-            .save(&dir.join(windowcast_identity::HOST_TRUST_FILE))
+            .save(&dir.join(onii_windowcast_rs::HOST_TRUST_FILE))
             .unwrap();
         let control = HostControl::open(&HostConfig {
             listen: "127.0.0.1:0".into(),

@@ -10,8 +10,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::PeerId;
 use tokio::net::UdpSocket;
-use windowcast_identity::PeerId;
 use windowcast_rendezvous::{
     Answer, StunKeeper, FOUND_CACHE, NOT_FOUND_CACHE, RETRY_AFTER_FAILURE,
 };
@@ -188,7 +188,7 @@ async fn announce_and_punch(
         }
 
         // Look up the trusted clients that told us their discovery IDs.
-        let trusted: Vec<PeerId> = control.admitted().await.peers().copied().collect();
+        let trusted: Vec<PeerId> = control.admitted().await.peers();
         for (peer_hex, id) in control.remote_peers.all() {
             if !trusted.iter().any(|p| p.to_hex() == peer_hex) {
                 continue;

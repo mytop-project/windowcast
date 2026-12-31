@@ -94,6 +94,11 @@ dir=$NAME-linux-$ARCH
 S=$WORK/stage/$dir
 mkdir -p "$S/bin" "$S/share/applications"
 for b in $BINS; do install -m 755 "$BINDIR/$b" "$S/bin/$b"; done
+# The programs look for the shared library in lib/windowcast beside bin (their RUNPATH) before the
+# system's folders, so the tarball and the single file carry their copy there; the .deb and .rpm
+# depend on the library's own package instead.
+mkdir -p "$S/lib/windowcast"
+install -m 755 "$BINDIR/libonii_windowcast.so" "$S/lib/windowcast/libonii-windowcast.so.$ABI"
 install -m 644 "$here/$DESKTOP_ID.desktop" "$S/share/applications/$DESKTOP_ID.desktop"
 mkdir -p "$S/share/systemd/user"
 install -m 644 "$here/$UNIT" "$S/share/systemd/user/$UNIT"
@@ -133,9 +138,9 @@ sed 's|@BINDIR@|/usr/bin|' "$here/$UNIT" >"$P/$UNIT"
 sed 's|@BINDIR@|/usr/bin|' "$here/windowcast-viewer" >"$P/windowcast-viewer"
 chmod 755 "$P/windowcast-viewer"
 # nfpm does not expand its environment in file paths, so fill the config in.
-export NFPM_ARCH PKG_VERSION="$VERSION" PKG_RELEASE="$RELEASE" STAGE="$S" PKGFILES="$P" GLIBC_MIN
+export NFPM_ARCH PKG_VERSION="$VERSION" PKG_RELEASE="$RELEASE" STAGE="$S" PKGFILES="$P" GLIBC_MIN ABI
 cp "$here/nfpm.yaml" "$WORK/nfpm.yaml"
-for v in NFPM_ARCH PKG_VERSION PKG_RELEASE STAGE PKGFILES GLIBC_MIN; do
+for v in NFPM_ARCH PKG_VERSION PKG_RELEASE STAGE PKGFILES GLIBC_MIN ABI; do
     sed -i "s|\${$v}|$(printenv "$v")|g" "$WORK/nfpm.yaml"
 done
 # shellcheck disable=SC2016

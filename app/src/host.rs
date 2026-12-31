@@ -740,12 +740,12 @@ impl HostRole {
 
     /// Forgets a device registered by a sign-in.
     pub fn unregister(&self, peer: &str) -> Result<(), String> {
-        let peer = windowcast_identity::PeerId::from_hex(peer).map_err(|e| e.to_string())?;
+        let peer = onii_windowcast_rs::PeerId::from_hex(peer).map_err(|e| e.to_string())?;
         self.control.unregister(&peer).map_err(|e| e.to_string())
     }
 
     pub fn forget(&self, peer: &str) -> Result<(), String> {
-        let peer = windowcast_identity::PeerId::from_hex(peer).map_err(|e| e.to_string())?;
+        let peer = onii_windowcast_rs::PeerId::from_hex(peer).map_err(|e| e.to_string())?;
         self.runtime
             .block_on(self.control.forget(&peer))
             .map_err(|e| e.to_string())

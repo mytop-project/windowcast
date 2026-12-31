@@ -29,8 +29,8 @@ pub mod ssh;
 use std::path::Path;
 use std::sync::Mutex;
 
+use onii_windowcast_rs::PeerId;
 use serde::{Deserialize, Serialize};
-use windowcast_identity::PeerId;
 use windowcast_protocol::{AccountCredential, OidcProviderInfo, SignInMethod};
 
 pub use local::{LocalAccount, LocalAccounts, LocalError};

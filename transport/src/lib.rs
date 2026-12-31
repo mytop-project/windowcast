@@ -101,7 +101,7 @@ pub enum TransportError {
     /// credential. Show its fingerprint to the user; connect again with it
     /// accepted if they confirm it.
     #[error("the host's identity {0} is not trusted yet")]
-    HostNotTrusted(windowcast_identity::PeerId),
+    HostNotTrusted(onii_windowcast_rs::PeerId),
     /// Signing in: the client could not make its credential.
     #[error("could not sign in: {0}")]
     Credential(String),
@@ -113,7 +113,7 @@ pub enum TransportError {
     #[error("this host is not accepting new pairings")]
     PairingNotOpen,
     #[error("pairing key exchange failed: {0}")]
-    Pairing(#[from] windowcast_pairing::PairingError),
+    Pairing(#[from] onii_windowcast_rs::Error),
     #[error("the negotiated session has no {0:?} codec")]
     CodecNotNegotiated(VideoCodec),
     #[error("the negotiated session has no Opus")]

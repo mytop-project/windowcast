@@ -72,13 +72,16 @@ jobs:
       - name: Build the programs
         run: |
           set -eu
+          # The shared library first: the programs link it (mytop-project/tracker#1035).
+          # Installed from a package they find it where the system keeps libraries; from
+          # the portable tarball or the single file, in lib/windowcast beside bin.
+          ONII_WINDOWCAST_LIB_DIR=$(sh abi/stage-lib.sh release)
+          export ONII_WINDOWCAST_LIB_DIR
+          export RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN/../lib/windowcast'
           cargo build --release \
             -p windowcast-agent-linux --bin windowcast-agent-linux \
             -p windowcast-app --bin windowcast-app \
             -p windowcast-cli-tools --bin windowcast-client --bin windowcast-testhost
-          # The shared library has no binaries, so it builds on its own line:
-          # mixing it with --bin selects only the binaries and skips the cdylib.
-          cargo build --release -p onii-windowcast --lib
           mkdir bins
           for b in windowcast-agent-linux windowcast-app windowcast-client windowcast-testhost libonii_windowcast.so; do
             cp "target/release/$b" bins/

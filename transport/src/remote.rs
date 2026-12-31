@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use windowcast_identity::{Identity, PeerId};
+use onii_windowcast_rs::{Identity, PeerId};
 use windowcast_rendezvous as rendezvous;
 
 pub use rendezvous::Answer;
@@ -73,7 +73,7 @@ impl Syncthing {
 }
 
 fn certificate(identity: &Identity) -> Result<rendezvous::DiscoveryCert, String> {
-    let pair = identity.to_keypair_bytes();
+    let pair = identity.keypair_bytes();
     let seed: [u8; 32] = pair[..32].try_into().expect("a 32-byte seed");
     rendezvous::DiscoveryCert::derive(LABEL, &seed)
 }

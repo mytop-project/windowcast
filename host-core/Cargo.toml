@@ -6,8 +6,7 @@ license.workspace = true
 
 [dependencies]
 windowcast-protocol = { path = "../protocol" }
-windowcast-identity = { path = "../identity" }
-windowcast-pairing = { path = "../pairing" }
+onii-windowcast-rs = { path = "../abi/bindings/rust" }
 windowcast-transport = { path = "../transport" }
 windowcast-rendezvous = { path = "../rendezvous" }
 windowcast-discovery = { path = "../discovery" }

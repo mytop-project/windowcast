@@ -14,11 +14,11 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_agent_windows::{Options, WindowsSource};
 use windowcast_cli_tools::H264Check;
 use windowcast_client::{Client, Event, FramePoll};
 use windowcast_host::{HostConfig, HostControl, StreamGrant};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{InputEvent, PointerButton, VideoCodec, WindowId, WindowKind};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};

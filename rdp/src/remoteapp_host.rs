@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn host_account_names_fit_windows() {
-        let peer = windowcast_identity::Identity::generate().peer_id();
+        let peer = onii_windowcast_rs::Identity::generate().peer_id();
         let account = |name: &str| windowcast_accounts::Account {
             name: name.into(),
             groups: Vec::new(),

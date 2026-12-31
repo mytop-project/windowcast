@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 windowcast-protocol = { path = "../protocol" }
-windowcast-identity = { path = "../identity" }
+onii-windowcast-rs = { path = "../abi/bindings/rust" }
 windowcast-transport = { path = "../transport" }
 windowcast-record = { path = "../record" }
 windowcast-discovery = { path = "../discovery" }

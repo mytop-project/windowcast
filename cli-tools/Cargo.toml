@@ -35,7 +35,7 @@ openh264 = "0.9"
 opus = "0.3"
 
 [dev-dependencies]
-windowcast-identity = { path = "../identity" }
+onii-windowcast-rs = { path = "../abi/bindings/rust" }
 windowcast-accounts = { path = "../accounts" }
 # Following a test identity provider's redirects in the sign-in tests.
 ureq = { version = "2", default-features = false }

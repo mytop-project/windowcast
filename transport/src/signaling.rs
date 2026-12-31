@@ -18,7 +18,7 @@
 //!    (`AccountProof`), and the host answers `AccountAccepted` or rejects.
 //!    A hash of offer and proof goes into the transcript below.
 //! 3. The client sends its offer, the host its answer
-//!    (`windowcast_pairing::exchange`, the exchange droidtop-agent pairs with
+//!    (`onii_windowcast_rs::exchange`, the exchange droidtop-agent pairs with
 //!    too). Each is signed with
 //!    the sender's identity over a transcript binding the mode, both
 //!    nonces, both identities and the complete SDP (which carries the DTLS
@@ -35,12 +35,12 @@
 //! each is sent); on a LAN that takes milliseconds and saves trickle
 //! messages.
 
+use onii_windowcast_rs::{exchange, SessionKey};
+use onii_windowcast_rs::{Identity, PeerId, TrustStore};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use windowcast_accounts::seal::HostKey;
 use windowcast_accounts::Account;
-use windowcast_identity::{Identity, PeerId, TrustStore};
-use windowcast_pairing::{exchange, SessionKey};
 use windowcast_protocol::{
     AccountCredential, AccountOffer, ConnectMode, OidcProviderInfo, SdpKind, SignInMethod,
     SignalMessage, PROTOCOL_VERSION,
@@ -132,10 +132,10 @@ struct Hello {
 }
 
 impl Hello {
-    /// The hello as the shared exchange signs it (`windowcast_pairing::exchange`).
+    /// The hello as the shared exchange signs it (`onii_windowcast_rs::exchange`).
     fn shared(&self) -> exchange::Hello {
         exchange::Hello {
-            peer: self.peer,
+            peer: self.peer.0,
             nonce: self.nonce,
             mode: match self.mode {
                 ConnectMode::Pair => 0,
@@ -335,13 +335,13 @@ where
 
     let key = match credential {
         ClientCredential::Pin(pin) => {
-            let start = windowcast_pairing::start_client(pin);
-            write_message(stream, &SignalMessage::Pake(start.outbound_message.clone())).await?;
+            let start = onii_windowcast_rs::Pairing::start(onii_windowcast_rs::Role::Client, pin)?;
+            write_message(stream, &SignalMessage::Pake(start.message())).await?;
             let peer_message = match read_message(stream).await? {
                 SignalMessage::Pake(message) => message,
                 other => return Err(unexpected(other, "a PAKE message")),
             };
-            Some(windowcast_pairing::finish(start, &peer_message)?)
+            Some(start.finish(&peer_message)?)
         }
         ClientCredential::Pinned(_) | ClientCredential::Account { .. } => None,
     };
@@ -450,7 +450,7 @@ where
             seal_key: seal_key.public(),
         };
         let context = account_context(&client, &host, &offer)?;
-        let signature = identity.sign(&context).to_bytes().to_vec();
+        let signature = identity.sign(&context).to_vec();
         write_message(
             stream,
             &SignalMessage::AccountOffer {
@@ -493,9 +493,9 @@ where
                 SignalMessage::Pake(message) => message,
                 other => return Err(unexpected(other, "a PAKE message")),
             };
-            let start = windowcast_pairing::start_host(pin);
-            write_message(stream, &SignalMessage::Pake(start.outbound_message.clone())).await?;
-            Some(windowcast_pairing::finish(start, &peer_message)?)
+            let start = onii_windowcast_rs::Pairing::start(onii_windowcast_rs::Role::Host, pin)?;
+            write_message(stream, &SignalMessage::Pake(start.message())).await?;
+            Some(start.finish(&peer_message)?)
         }
         _ => None,
     };
@@ -585,7 +585,7 @@ async fn receive_offer<S: AsyncRead + Unpin>(
         other => return Err(unexpected(other, "an account offer")),
     };
     let context = account_context(client, host, &offer)?;
-    if !windowcast_identity::verify_bytes(&host.peer, &context, &signature) {
+    if !host.peer.verify(&context, &signature) {
         return Err(TransportError::AuthenticationFailed);
     }
     Ok((offer, (context, signature)))
@@ -610,6 +610,8 @@ fn transcript(
         binding,
         sdp.as_bytes(),
     )
+    // The library refuses only arguments these never are: a too-long label or description.
+    .expect("a transcript of a session description")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -627,11 +629,11 @@ where
     S: AsyncWrite + Unpin,
 {
     let t = transcript(kind, client, host, binding, &sdp);
-    let proof = exchange::prove(identity, key, &t);
+    let proof = exchange::prove(identity, key, &t)?;
     let message = SignalMessage::Description {
         kind,
-        signature: proof.signature,
-        pin_tag: proof.pin_tag,
+        signature: proof.signature.to_vec(),
+        pin_tag: proof.tag,
         sdp,
     };
     write_message(stream, &message).await
@@ -668,8 +670,19 @@ where
         SdpKind::Answer => &host.peer,
     };
     let t = transcript(kind, client, host, binding, &sdp);
-    exchange::check(signer, key, &t, &exchange::Proof { signature, pin_tag })
+    let signature: [u8; 64] = signature
+        .try_into()
         .map_err(|_| TransportError::AuthenticationFailed)?;
+    exchange::check(
+        signer,
+        key,
+        &t,
+        &exchange::Proof {
+            signature,
+            tag: pin_tag,
+        },
+    )
+    .map_err(|_| TransportError::AuthenticationFailed)?;
     Ok(sdp)
 }
 

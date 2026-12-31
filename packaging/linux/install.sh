@@ -225,6 +225,11 @@ if [ -f "$MANIFEST" ]; then grep -E "^(file|dir)$TAB" "$MANIFEST" >>"$ENTRIES" |
 
 replaced=
 for b in $BINS; do put "$SRC/bin/$b" "$BIN_DIR/$b" 755; done
+# The shared library the programs link, where their RUNPATH looks: lib/windowcast beside bin.
+for l in "$SRC"/lib/windowcast/*; do
+    [ -f "$l" ] || continue
+    put "$l" "$(dirname "$BIN_DIR")/lib/windowcast/$(basename "$l")" 755
+done
 if [ -f "$SRC/uninstall.sh" ]; then put "$SRC/uninstall.sh" "$STATE_DIR/uninstall.sh" 755; fi
 
 # The bin directory goes into three kinds of generated entries, each with its

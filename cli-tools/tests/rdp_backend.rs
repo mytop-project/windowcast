@@ -9,10 +9,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::{frame_number, TestPatternSource, HEIGHT, WIDTH, WINDOW};
 use windowcast_client::{Client, ClientSession, Event, PicturePoll};
 use windowcast_host::{FrameSource, HostConfig, PictureSource, WindowSource};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::selection::{BackendRule, WindowMatch};
 use windowcast_protocol::{BackendKind, InputEvent, VideoCodec, WindowId, WindowInfo};
 use windowcast_rdp::host::WithRdp;

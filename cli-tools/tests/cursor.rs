@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::{TestPatternSource, WithPointer, POINTER_SHAPE, WINDOW};
 use windowcast_client::{Client, ClientSession, Event};
 use windowcast_host::{HostConfig, HostControl};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::VideoCodec;
 
 fn temp_dir(name: &str) -> PathBuf {

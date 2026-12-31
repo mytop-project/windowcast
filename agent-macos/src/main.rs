@@ -13,6 +13,11 @@
 #[cfg(target_os = "macos")]
 #[tokio::main]
 async fn main() {
+    // The shared library this program links must be new enough (mytop-project/tracker#1035).
+    if let Some(problem) = windowcast_host::library_problem("windowcast-agent-macos") {
+        eprintln!("{problem}");
+        std::process::exit(1);
+    }
     use std::sync::Arc;
 
     use windowcast_agent_macos::{sck, MacSource, Options};

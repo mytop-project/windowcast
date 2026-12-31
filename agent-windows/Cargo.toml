@@ -75,6 +75,6 @@ windows = { version = "0.62", features = [
 opus = "0.3"
 tokio = { workspace = true, features = ["net"] }
 windowcast-client-core = { path = "../client-core" }
-windowcast-identity = { path = "../identity" }
+onii-windowcast-rs = { path = "../abi/bindings/rust" }
 windowcast-cli-tools = { path = "../cli-tools" }
 windowcast-client-windows = { path = "../client-windows" }

@@ -60,7 +60,7 @@ windows = { version = "0.62", optional = true, features = [
 ] }
 
 [dev-dependencies]
-windowcast-identity = { path = "../identity" }
+onii-windowcast-rs = { path = "../abi/bindings/rust" }
 windowcast-accounts = { path = "../accounts" }
 windowcast-cli-tools = { path = "../cli-tools" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

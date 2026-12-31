@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::{TestPatternSource, WINDOW};
 use windowcast_client::{Client, ClientSession, Event};
 use windowcast_host::{FrameSource, HostConfig, HostControl, WindowSource};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{VideoCodec, WindowId, WindowInfo, WindowKind};
 
 const POPUP: WindowId = WindowId(2);

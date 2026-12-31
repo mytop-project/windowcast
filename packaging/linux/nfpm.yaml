@@ -47,6 +47,8 @@ overrides:
       - libxkbcommon0
       - libpam0g
       - libgssapi-krb5-2
+      # Identity, trusted devices and pairing: the shared library (mytop-project/tracker#1035).
+      - libonii-windowcast${ABI} (>= ${PKG_VERSION})
       # `pacat`: plays a viewed window's sound for `windowcast-viewer --audio`.
       - pulseaudio-utils
     recommends:
@@ -65,6 +67,8 @@ overrides:
       - libxkbcommon
       - pam
       - krb5-libs
+      # The shared library, as for the .deb.
+      - libonii-windowcast${ABI} >= ${PKG_VERSION}
       # `pacat`, for window sound (see the deb above).
       - pulseaudio-utils
     recommends:

@@ -19,12 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, PeerId, TrustStore};
 use windowcast_cli_tools::testpattern::{TestPatternWithTone, WINDOW};
 use windowcast_client::playback::Playback;
 use windowcast_client::{AudioPoll, Client, ClientSession, Event};
 use windowcast_host::audio::AudioSource;
 use windowcast_host::{FrameSource, HostConfig, HostControl, StreamGrant, WindowSource};
-use windowcast_identity::{Identity, PeerId, TrustStore};
 use windowcast_protocol::{InputEvent, VideoCodec, WindowId, WindowInfo};
 
 const WAIT: Duration = Duration::from_secs(20);

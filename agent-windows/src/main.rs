@@ -15,6 +15,12 @@
 fn main() {
     use windowcast_agent_windows::relay;
 
+    // The shared library this program links must be new enough (mytop-project/tracker#1035).
+    if let Some(problem) = windowcast_host::library_problem("windowcast-agent-windows") {
+        eprintln!("{problem}");
+        std::process::exit(1);
+    }
+
     // Every window position, size and click this process handles — captured
     // or injected (capture.rs, input.rs) — is in physical pixels. Without
     // this, Windows scales this process's view of the desktop to its own

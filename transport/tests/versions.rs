@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use tokio::net::{TcpListener, TcpStream};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{
     ConnectMode, ControlMessage, ProtocolError, SignalMessage, MIN_PROTOCOL_VERSION,
     PROTOCOL_VERSION,

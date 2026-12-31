@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::ClientStatus;
+use onii_windowcast_rs::PeerId;
 use tokio::sync::watch;
-use windowcast_identity::PeerId;
 use windowcast_protocol::{BackendKind, WindowInfo, WindowKind, SECURE_DESKTOP_WINDOW_ID};
 
 /// A streaming-only consent for an authenticated viewer.

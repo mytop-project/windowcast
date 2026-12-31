@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use windowcast_identity::{Identity, TrustStore};
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_protocol::{ControlMessage, VideoCodec, WindowId};
 use windowcast_transport::conduit;
 use windowcast_transport::{accept, connect, ClientCredential, HostCredential, Session};

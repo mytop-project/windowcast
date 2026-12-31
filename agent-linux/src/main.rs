@@ -16,6 +16,11 @@ use windowcast_host::{HostConfig, DEFAULT_LISTEN};
 
 #[tokio::main]
 async fn main() {
+    // The shared library this program links must be new enough (mytop-project/tracker#1035).
+    if let Some(problem) = windowcast_host::library_problem("windowcast-agent-linux") {
+        eprintln!("{problem}");
+        std::process::exit(1);
+    }
     let mut listen = DEFAULT_LISTEN.to_owned();
     let mut pairing = true;
     let mut options = Options::default();

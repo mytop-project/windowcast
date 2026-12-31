@@ -12,21 +12,37 @@ builddir="$srcdir/windowcast-$pkgver"
 options="net"
 # pacat plays window sound for --audio.
 depends="pulseaudio-utils"
+# Identity, trusted devices and pairing come from the shared library (mytop-project/tracker#1035),
+# its own package; the viewer depends on it through its soname.
+subpackages="libonii-windowcast:libonii"
 
 build() {
     export CARGO_PROFILE_RELEASE_DEBUG=0
+    # The shared library first: the programs link it.
+    ONII_WINDOWCAST_LIB_DIR=$(sh abi/stage-lib.sh release)
+    export ONII_WINDOWCAST_LIB_DIR
     cargo build --locked --release --no-default-features \
         -p windowcast-app --bin windowcast-app \
         -p windowcast-cli-tools --bin windowcast-testhost
 }
 
 check() {
+    export ONII_WINDOWCAST_LIB_DIR="$builddir/target/onii-lib"
+    export LD_LIBRARY_PATH="$ONII_WINDOWCAST_LIB_DIR"
     cargo test --locked --release --no-default-features -p windowcast-app --bin windowcast-app
     install -Dm755 target/release/windowcast-testhost "$startdir/fixture/windowcast-testhost"
 }
 
 package() {
+    _abi=$(echo "$pkgver" | cut -d. -f1-2)
+    install -Dm755 target/onii-lib/libonii-windowcast.so.$_abi "$pkgdir/usr/lib/libonii-windowcast.so.$_abi"
     install -Dm755 target/release/windowcast-app "$pkgdir/usr/libexec/windowcast/windowcast-app"
     install -Dm755 packaging/alpine/windowcast-viewer "$pkgdir/usr/bin/windowcast-viewer"
     install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+}
+
+libonii() {
+    pkgdesc="Windowcast's identity, trusted devices and pairing as a shared library"
+    depends=""
+    amove usr/lib/libonii-windowcast.so.*
 }

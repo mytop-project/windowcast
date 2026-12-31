@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::TestPatternSource;
 use windowcast_client::{Client, Event};
 use windowcast_host::{HostConfig, HostControl};
-use windowcast_identity::{Identity, TrustStore};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("windowcast-pause-{name}-{}", std::process::id()));

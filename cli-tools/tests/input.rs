@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::{TestPatternSource, HEIGHT, WIDTH, WINDOW};
 use windowcast_client::{Client, ClientSession, Event, FramePoll};
 use windowcast_host::gamepad::{GamepadSink, Rumble, RumbleOut, MAX_RUMBLE_MS};
 use windowcast_host::{FrameSource, HostConfig, HostControl, WindowSource, MAX_CLIPBOARD_BYTES};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{
     GamepadButtons, GamepadState, InputEvent, PointerButton, TouchPhase, VideoCodec, WindowId,
     WindowInfo,

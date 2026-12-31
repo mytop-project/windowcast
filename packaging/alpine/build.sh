@@ -26,8 +26,8 @@ cp "$pubkey" /etc/apk/keys/
 su builder -c 'abuild checksum && abuild'
 # abuild's repository folder has moved between releases: take the apk
 # wherever this build put it.
-apks=$(find /home/builder -path "*/$(apk --print-arch)/windowcast-viewer-*.apk" -type f)
-[ -n "$apks" ] || { echo "abuild left no windowcast-viewer apk" >&2; exit 1; }
+apks=$(find /home/builder -path "*/$(apk --print-arch)/*.apk" -type f)
+[ -n "$apks" ] || { echo "abuild left no apk" >&2; exit 1; }
 for apk in $apks; do cp "$apk" /out/; done
 cp "$pubkey" /out/
 cp fixture/windowcast-testhost /fixture/

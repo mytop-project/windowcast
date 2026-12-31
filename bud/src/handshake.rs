@@ -26,9 +26,9 @@
 //! key leaks later. Both sides' keys come out of the Noise split as one key
 //! per direction.
 
+use onii_windowcast_rs::{Identity, PeerId};
 use sha2::{Digest, Sha512};
 use snow::{Builder, HandshakeState};
-use windowcast_identity::{Identity, IdentityError, PeerId};
 
 use crate::packet::{Opener, Sealer};
 
@@ -43,7 +43,7 @@ pub enum HandshakeError {
     #[error("noise: {0}")]
     Noise(#[from] snow::Error),
     #[error("identity: {0}")]
-    Identity(#[from] IdentityError),
+    Identity(#[from] onii_windowcast_rs::Error),
     #[error("the first message does not carry a peer id")]
     BadPayload,
     #[error("the peer id in the first message is not the key that authenticated it")]
@@ -69,7 +69,7 @@ pub struct Session {
 /// first half of the SHA-512 of its seed, which is exactly the scalar Ed25519
 /// signs with.
 fn static_secret(identity: &Identity) -> [u8; 32] {
-    let pair = identity.to_keypair_bytes();
+    let pair = identity.keypair_bytes();
     let digest = Sha512::digest(&pair[..32]);
     let mut secret = [0u8; 32];
     secret.copy_from_slice(&digest[..32]);
@@ -81,7 +81,9 @@ fn static_secret(identity: &Identity) -> [u8; 32] {
 
 /// The X25519 public key a peer id converts to.
 fn static_public(peer: &PeerId) -> Result<[u8; 32], HandshakeError> {
-    Ok(peer.to_verifying_key()?.to_montgomery().to_bytes())
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&peer.0)
+        .map_err(|_| HandshakeError::Identity(onii_windowcast_rs::Error::Invalid))?;
+    Ok(key.to_montgomery().to_bytes())
 }
 
 fn finish(

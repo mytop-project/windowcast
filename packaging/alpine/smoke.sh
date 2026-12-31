@@ -15,5 +15,6 @@ apk add --no-cache jq weston weston-backend-headless weston-shell-desktop
 adduser -D viewer
 su - viewer -c 'sh /source/packaging/alpine/peer.sh' > smoke.txt 2>&1 || { cat smoke.txt; exit 1; }
 cat smoke.txt
-printf 'source=%s\narch=%s\napk=%s\n' "$REV" "$ARCH" "$(basename ./*.apk)" > manifest.txt
+apks=$(for a in ./*.apk; do basename "$a"; done | tr '\n' ' ')
+printf 'source=%s\narch=%s\napk=%s\n' "$REV" "$ARCH" "$apks" > manifest.txt
 sha256sum ./*.apk ./*.rsa.pub > SHA256SUMS

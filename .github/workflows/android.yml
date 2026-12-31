@@ -64,9 +64,7 @@ jobs:
         run: |
           cargo install cargo-ndk --locked
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo ndk -t arm64-v8a -t x86_64 -P 26 \
-            -o android/windowcast/src/main/jniLibs \
-            build --release -p windowcast-client-core -p windowcast-agent-android
+          sh android/build-native.sh
 
       - name: Build the Android library and the viewer
         working-directory: android
@@ -124,6 +122,16 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      # The shared library first (mytop-project/tracker#1035); tests and the
+      # programs they start find onii_windowcast.dll on the PATH.
+      - name: Build the shared library
+        shell: bash
+        run: |
+          cargo build -p onii-windowcast --lib
+          dir=$(cygpath -w "$PWD/target/debug")
+          echo "ONII_WINDOWCAST_LIB_DIR=$dir" >> "$GITHUB_ENV"
+          echo "$dir" >> "$GITHUB_PATH"
 
       - name: Clippy
         run: cargo clippy -p windowcast-agent-windows -p windowcast-client-windows -p windowcast-app -p windowcast-rdp -p windowcast-accounts --all-targets -- -D warnings
@@ -217,7 +225,11 @@ jobs:
             Format-List TimeCreated, ProviderName, Message | Out-String -Width 200
 
       - name: Build
-        run: cargo build --release -p windowcast-cli-tools -p windowcast-agent-windows -p windowcast-app --bins
+        shell: bash
+        run: |
+          cargo build --release -p onii-windowcast --lib
+          ONII_WINDOWCAST_LIB_DIR=$(cygpath -w "$PWD/target/release") \
+            cargo build --release -p windowcast-cli-tools -p windowcast-agent-windows -p windowcast-app --bins
 
       - name: Upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -229,6 +241,7 @@ jobs:
             target/release/windowcast-testhost.exe
             target/release/windowcast-client.exe
             target/release/windowcast-rdp.exe
+            target/release/onii_windowcast.dll
             target/debug/deps/encoders-*.exe
 
       - name: Streaming and input while the session is locked

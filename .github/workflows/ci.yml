@@ -55,6 +55,16 @@ jobs:
       - name: Fetch FFmpeg's headers
         run: echo "WINDOWCAST_FFMPEG_INCLUDES=$(sh packaging/linux/ffmpeg-headers.sh "$RUNNER_TEMP/ffmpeg-headers")" >> "$GITHUB_ENV"
 
+      # Windowcast's crates call identity and pairing through the shared library
+      # (mytop-project/tracker#1035): it is built and staged first, and every
+      # program and test records where it is, so tests run under sudo find it.
+      - name: Stage the shared library
+        run: |
+          dir=$PWD/target/onii-lib
+          export RUSTFLAGS="-C link-arg=-Wl,-rpath,$dir"
+          sh abi/stage-lib.sh
+          { echo "ONII_WINDOWCAST_LIB_DIR=$dir"; echo "LD_LIBRARY_PATH=$dir"; echo "RUSTFLAGS=$RUSTFLAGS"; } >> "$GITHUB_ENV"
+
       - name: Build workspace
         run: cargo build --workspace --all-targets
 
@@ -233,6 +243,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
 
+      # The shared library first (mytop-project/tracker#1035).
+      - name: Stage the shared library
+        run: |
+          dir=$PWD/target/onii-lib
+          export RUSTFLAGS="-C link-arg=-Wl,-rpath,$dir"
+          sh abi/stage-lib.sh
+          { echo "ONII_WINDOWCAST_LIB_DIR=$dir"; echo "DYLD_FALLBACK_LIBRARY_PATH=$dir"; echo "RUSTFLAGS=$RUSTFLAGS"; } >> "$GITHUB_ENV"
+
       - name: Build the agent
         run: cargo build -p windowcast-agent-macos --all-targets
 
@@ -265,6 +283,16 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
+
+      # As in build-and-test: Windowcast's crates call identity and pairing through the shared library
+      # (mytop-project/tracker#1035): it is built and staged first, and every
+      # program and test records where it is, so tests run under sudo find it.
+      - name: Stage the shared library
+        run: |
+          dir=$PWD/target/onii-lib
+          export RUSTFLAGS="-C link-arg=-Wl,-rpath,$dir"
+          sh abi/stage-lib.sh
+          { echo "ONII_WINDOWCAST_LIB_DIR=$dir"; echo "LD_LIBRARY_PATH=$dir"; echo "RUSTFLAGS=$RUSTFLAGS"; } >> "$GITHUB_ENV"
 
       # Arch's FFmpeg is a newer major than Ubuntu's: the encoder path runs
       # against it with the layouts the packages are built with.
@@ -343,6 +371,16 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
+
+      # As in build-and-test: Windowcast's crates call identity and pairing through the shared library
+      # (mytop-project/tracker#1035): it is built and staged first, and every
+      # program and test records where it is, so tests run under sudo find it.
+      - name: Stage the shared library
+        run: |
+          dir=$PWD/target/onii-lib
+          export RUSTFLAGS="-C link-arg=-Wl,-rpath,$dir"
+          sh abi/stage-lib.sh
+          { echo "ONII_WINDOWCAST_LIB_DIR=$dir"; echo "LD_LIBRARY_PATH=$dir"; echo "RUSTFLAGS=$RUSTFLAGS"; } >> "$GITHUB_ENV"
 
       - name: Build the agent's tests
         run: cargo test -p windowcast-agent-linux --test kde --no-run

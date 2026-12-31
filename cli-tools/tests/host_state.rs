@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::{TestPatternSource, WINDOW};
 use windowcast_client::{Client, ClientSession, Event, FramePoll};
 use windowcast_host::PrivateRefusal;
 use windowcast_host::{FrameSource, HostConfig, HostControl, WindowSource};
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{HostState, PrivateSession, VideoCodec, WindowId, WindowInfo};
 
 /// The test pattern on a host that is locked while `locked` is set, and

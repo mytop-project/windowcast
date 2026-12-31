@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::{TestPatternSource, WINDOW};
 use windowcast_client::{Client, ClientSession, Event, FramePoll, PicturePoll};
 use windowcast_host::{
     EncodedFrame, FrameSource, HostConfig, Picture, PictureSource, WindowSource,
 };
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::{BackendKind, ContentHint, VideoCodec, WindowId, WindowInfo};
 use windowcast_rdp::host::WithRdp;
 

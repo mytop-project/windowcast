@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use onii_windowcast_rs::{Identity, TrustStore};
 use windowcast_cli_tools::testpattern::{TestPatternSource, HEIGHT, WIDTH, WINDOW};
 use windowcast_cli_tools::H264Check;
 use windowcast_client::{Client, Event, FramePoll};
 use windowcast_host::HostConfig;
-use windowcast_identity::{Identity, TrustStore};
 use windowcast_protocol::VideoCodec;
 
 const WAIT: Duration = Duration::from_secs(20);

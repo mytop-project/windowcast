@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windowcast_identity::PeerId;
+use onii_windowcast_rs::PeerId;
 use windowcast_protocol::chat::{decode, encode, problem_with, ChatMessage, MAX_PER_SECOND};
 
 use crate::command::{Principal, RunningProcess};
@@ -166,7 +166,7 @@ mod tests {
 
     fn principal() -> Principal {
         Principal {
-            peer: windowcast_identity::PeerId([7; 32]),
+            peer: onii_windowcast_rs::PeerId([7; 32]),
             account: None,
         }
     }
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(hub.notice("download finished"), Ok(1));
         assert_eq!(hub.say_to(principal().peer, "just you"), Ok(1));
         assert_eq!(
-            hub.say_to(windowcast_identity::PeerId([8; 32]), "not you"),
+            hub.say_to(onii_windowcast_rs::PeerId([8; 32]), "not you"),
             Ok(0)
         );
         assert_eq!(
