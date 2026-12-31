@@ -23,6 +23,8 @@ internal object Native {
     @JvmStatic external fun sessionFree(session: Long)
     @JvmStatic external fun sessionHost(session: Long): String
     @JvmStatic external fun sessionPaired(session: Long): Boolean
+    @JvmStatic external fun sessionProtocolVersion(session: Long): Int
+    @JvmStatic external fun sessionFeaturesOff(session: Long): String
     @JvmStatic external fun requestWindows(session: Long): Long
     @JvmStatic external fun startWindow(session: Long, window: Long, codecs: IntArray): Long
     @JvmStatic external fun switchWindow(session: Long, window: Long, backend: String, codecs: IntArray): Long

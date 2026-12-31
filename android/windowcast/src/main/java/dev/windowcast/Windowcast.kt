@@ -317,6 +317,16 @@ class WindowcastSession internal constructor(handle: Long) : Closeable, HostedSe
     val hostId: String = Native.sessionHost(handle)
     val paired: Boolean = Native.sessionPaired(handle)
 
+    /** The protocol version this session runs at: the highest this library and the host both speak. */
+    val protocolVersion: Int = Native.sessionProtocolVersion(handle)
+
+    /**
+     * What the host's older Windowcast leaves out of this session ("controller rumble"), empty when
+     * nothing is. For the connection's details: "Some features are off because HOST runs an older
+     * Windowcast: controller rumble."
+     */
+    val featuresOff: List<String> = Native.sessionFeaturesOff(handle).split(", ").filter { it.isNotEmpty() }
+
     /** True until [close]. */
     override val isOpen: Boolean get() = native.isOpen
 

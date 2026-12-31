@@ -444,6 +444,18 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * The details line for a host whose Windowcast is older (mytop-project/tracker#1035): the session
+     * still connects, without what that host lacks.
+     */
+    private fun olderHostNote(s: WindowcastSession): String =
+        if (s.featuresOff.isEmpty()) {
+            ""
+        } else {
+            "\nSome features are off because " + s.hostId.take(16) + "… runs an older Windowcast: " +
+                s.featuresOff.joinToString(", ") + "."
+        }
+
     /** What survives the activity being recreated: the connection and the shell, not the stream. */
     private class Kept(val client: WindowcastClient?, val session: WindowcastSession?, val terminal: TerminalSession?)
 
@@ -490,7 +502,7 @@ class MainActivity : Activity() {
                     beforeClose = { stopMicrophone() },
                     opened = { s ->
                         main.post {
-                            status.text = done(s)
+                            status.text = done(s) + olderHostNote(s)
                             if (sendMicrophone.isChecked) startMicrophone()
                         }
                     },

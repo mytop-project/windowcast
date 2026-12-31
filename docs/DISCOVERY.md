@@ -41,8 +41,8 @@ application's to decide. `windowcast_discovery::macs::local()` lists this comput
 (Linux: the Ethernet cards under `/sys/class/net` that have a device behind them; Windows: `getmac`, connected
 adapters only), and the reference app's sharing settings show them ("To wake this computer from another on the
 network: aa:bb:...") so the owner can enter one where the waking is done. They are deliberately not sent over
-windowcast's wire: that wire is version-locked (`PROTOCOL_VERSION`), a new message would break every older peer for the
-sake of an address only the waker needs, and droidtop already pairs with a computer through the agent, which can report
+windowcast's wire: a new message needs a protocol version of its own (`PROTOCOL_VERSION`, negotiated with older peers)
+for the sake of an address only the waker needs, and droidtop already pairs with a computer through the agent, which can report
 its addresses in its own reply (`macs::local()` is there for it to call).
 
 ## Not done

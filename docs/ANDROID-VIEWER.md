@@ -7,9 +7,13 @@ other apps.
 
 ## Upgrading embedded hosts and clients
 
-The client and host must use the same Windowcast protocol version. An
-Android library update that changes this version needs coordinated updates
-on all three paths:
+A client and a host negotiate the protocol version: the session runs at the
+highest version both speak, down to `MIN_PROTOCOL_VERSION` (17), so an
+Android library that moves to a newer protocol still connects to older
+hosts, and the other paths can follow when they are ready
+(mytop-project/tracker#1035). Only a release that raises the minimum (its
+CHANGELOG says so) needs these paths updated before older devices stop
+connecting:
 
 - Droidtop's `app/windowcast.pin` selects the release AAR by tag and SHA-256.
 - Droidtop Agent's workspace pins the Windowcast host and protocol crates.
@@ -23,8 +27,8 @@ video with the Linux Agent package. Verify that an older peer reports a
 version mismatch where supported by the updated side. For protocol 17,
 Windows remote play should keep input working and Linux granted-window
 sharing should explain that remote input is unavailable. Protocol 18 adds
-rumble back to the client's pads (`GamepadRumble`): a host and its viewers
-must both be on 18.
+rumble back to the client's pads (`GamepadRumble`): a session at 17 (one
+side older) connects without rumble.
 
 ## The contract
 

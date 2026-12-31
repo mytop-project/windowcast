@@ -214,6 +214,41 @@ pub unsafe extern "C" fn windowcast_session_host(
     }
 }
 
+/// The protocol version the session runs at (the highest this library and
+/// the host both speak), or 0 if `session` is null.
+///
+/// # Safety
+/// `session` must be valid or null.
+#[no_mangle]
+pub unsafe extern "C" fn windowcast_session_protocol_version(session: *const ClientSession) -> u32 {
+    session
+        .as_ref()
+        .map_or(0, |session| u32::from(session.protocol_version()))
+}
+
+/// Writes what the host's older Windowcast leaves out of this session into
+/// `out`, comma separated ("controller rumble"), empty when nothing is.
+/// For the connection's details line: "Some features are off because HOST
+/// runs an older Windowcast: ...". Returns how many features that is.
+///
+/// # Safety
+/// `session` must be valid; `out` valid for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn windowcast_session_features_off(
+    session: *const ClientSession,
+    out: *mut c_char,
+    cap: usize,
+) -> i32 {
+    match session.as_ref() {
+        Some(session) => {
+            let off = session.features_off();
+            write_text(&off.join(", "), out, cap);
+            off.len() as i32
+        }
+        None => 0,
+    }
+}
+
 /// Asks for the window list (arrives as a `windows` event). Returns 0, or
 /// [`WINDOWCAST_ERROR`] if the session is gone.
 ///

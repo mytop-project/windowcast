@@ -11,10 +11,47 @@ pub mod selection;
 
 use serde::{Deserialize, Serialize};
 
-/// Bumped on any incompatible change to the message shapes below. A peer
-/// that receives a mismatched version should refuse the session rather
-/// than guess at how to interpret an unknown wire format.
+/// The newest protocol this build speaks. Bumped whenever the message
+/// shapes below change. Peers negotiate (mytop-project/tracker#1035): a
+/// session runs at the highest version both sides speak, as long as it is
+/// at least [`MIN_PROTOCOL_VERSION`], so an older peer keeps working
+/// without updating both ends together. Keep `compat.toml` in step.
 pub const PROTOCOL_VERSION: u16 = 18;
+
+/// The oldest protocol this build still talks to. Raising it stops older
+/// devices connecting, so it only rises in a breaking release whose
+/// CHANGELOG says which devices that is, and never above the previous
+/// release's [`PROTOCOL_VERSION`] (oniidroid-platforms' spec check
+/// enforces both from `compat.toml`).
+pub const MIN_PROTOCOL_VERSION: u16 = 17;
+
+/// The version a session runs at with a peer that speaks up to `peer`:
+/// the highest both sides speak, or `None` when the peer is older than
+/// [`MIN_PROTOCOL_VERSION`]. A peer newer than this build is met at
+/// [`PROTOCOL_VERSION`].
+pub fn negotiate(peer: u16) -> Option<u16> {
+    (peer >= MIN_PROTOCOL_VERSION).then(|| peer.min(PROTOCOL_VERSION))
+}
+
+/// What each protocol version added that a person would notice, for the
+/// connection's details line when a session runs at an older version.
+pub const FEATURES_BY_VERSION: &[(u16, &str)] = &[(18, "controller rumble")];
+
+/// The features a session at `version` leaves out because the other
+/// device's Windowcast is older: "Some features are off because HOST runs
+/// an older Windowcast: controller rumble." Empty at [`PROTOCOL_VERSION`].
+pub fn features_after(version: u16) -> Vec<&'static str> {
+    FEATURES_BY_VERSION
+        .iter()
+        .filter(|(since, _)| *since > version)
+        .map(|(_, name)| *name)
+        .collect()
+}
+
+/// Whether a session may run at `version` with this build.
+pub fn supported(version: u16) -> bool {
+    (MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&version)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WindowId(pub u64);
@@ -620,6 +657,18 @@ pub enum ControlMessage {
     },
 }
 
+impl ControlMessage {
+    /// The first protocol version that has this message. A session at an
+    /// older version never carries it: [`encode_at`] leaves it out.
+    /// Messages older than [`MIN_PROTOCOL_VERSION`] say that.
+    pub fn since(&self) -> u16 {
+        match self {
+            ControlMessage::GamepadRumble { .. } => 18,
+            _ => MIN_PROTOCOL_VERSION,
+        }
+    }
+}
+
 /// The longest a [`ControlMessage::GamepadRumble`] runs. A game that holds
 /// its motors on longer is renewed by the host before this runs out, so a
 /// pad never keeps rumbling for long after the host has gone.
@@ -783,13 +832,16 @@ pub fn encode_signal(message: &SignalMessage) -> Result<Vec<u8>, ProtocolError> 
     Ok(bincode::serialize(message)?)
 }
 
+/// Decodes a signaling message. A Hello from a peer older than
+/// [`MIN_PROTOCOL_VERSION`] is refused here; any newer one is let through,
+/// for the caller to [`negotiate`] with.
 pub fn decode_signal(bytes: &[u8]) -> Result<SignalMessage, ProtocolError> {
     let message: SignalMessage = bincode::deserialize(bytes)?;
     if let SignalMessage::Hello { version, .. } = &message {
-        if *version != PROTOCOL_VERSION {
+        if negotiate(*version).is_none() {
             return Err(ProtocolError::VersionMismatch {
                 found: *version,
-                expected: PROTOCOL_VERSION,
+                expected: MIN_PROTOCOL_VERSION,
             });
         }
     }
@@ -804,10 +856,55 @@ pub struct Envelope {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {
-    #[error("the peer uses Windowcast protocol {found}, but this device uses {expected}. Update both to matching versions")]
+    /// The peer speaks protocol `found`, outside what this device speaks;
+    /// `expected` is the nearest end of this device's range: its minimum
+    /// when the peer is older, its newest when the peer is newer.
+    #[error("{}", version_mismatch_text(*found, *expected))]
     VersionMismatch { found: u16, expected: u16 },
     #[error("failed to decode message: {0}")]
     Decode(#[from] bincode::Error),
+}
+
+/// What a person reads when a peer is out of range
+/// (mytop-project/tracker#1035, "What a person sees"). Apps put the other
+/// device's name in front where they know it.
+fn version_mismatch_text(found: u16, expected: u16) -> String {
+    if found < expected {
+        format!(
+            "The other device has an older Windowcast (protocol {found}; this device needs {expected} or newer). \
+             Update Windowcast on it to connect."
+        )
+    } else {
+        format!(
+            "The other device needs a newer Windowcast (protocol {found}; this device speaks up to {expected}). \
+             Update Windowcast on this device to connect."
+        )
+    }
+}
+
+/// [`encode`] at a session's negotiated `version`: the frame carries that
+/// version, and a message newer than it ([`ControlMessage::since`]) is not
+/// sent at all (`Ok(None)`), so an older peer never receives a message it
+/// cannot read.
+pub fn encode_at(message: &ControlMessage, version: u16) -> Result<Option<Vec<u8>>, ProtocolError> {
+    if !supported(version) {
+        return Err(ProtocolError::VersionMismatch {
+            found: version,
+            expected: if version < MIN_PROTOCOL_VERSION {
+                MIN_PROTOCOL_VERSION
+            } else {
+                PROTOCOL_VERSION
+            },
+        });
+    }
+    if message.since() > version {
+        return Ok(None);
+    }
+    let envelope = Envelope {
+        version,
+        message: message.clone(),
+    };
+    Ok(Some(bincode::serialize(&envelope)?))
 }
 
 /// Encode a [`ControlMessage`] as a length-free binary frame. The caller
@@ -822,12 +919,19 @@ pub fn encode(message: &ControlMessage) -> Result<Vec<u8>, ProtocolError> {
     Ok(bincode::serialize(&envelope)?)
 }
 
+/// Decodes a control frame from a peer at any version this build speaks
+/// (versions only add messages at the end, so a newer build reads an older
+/// peer's frames as they are).
 pub fn decode(bytes: &[u8]) -> Result<ControlMessage, ProtocolError> {
     let envelope: Envelope = bincode::deserialize(bytes)?;
-    if envelope.version != PROTOCOL_VERSION {
+    if !supported(envelope.version) {
         return Err(ProtocolError::VersionMismatch {
             found: envelope.version,
-            expected: PROTOCOL_VERSION,
+            expected: if envelope.version < MIN_PROTOCOL_VERSION {
+                MIN_PROTOCOL_VERSION
+            } else {
+                PROTOCOL_VERSION
+            },
         });
     }
     Ok(envelope.message)
@@ -964,16 +1068,28 @@ mod tests {
             hello
         );
 
-        let old = SignalMessage::Hello {
-            version: PROTOCOL_VERSION - 1,
+        let too_old = SignalMessage::Hello {
+            version: MIN_PROTOCOL_VERSION - 1,
             peer_id: [1; 32],
             nonce: [2; 32],
             mode: ConnectMode::Resume,
         };
         assert!(matches!(
-            decode_signal(&encode_signal(&old).unwrap()),
-            Err(ProtocolError::VersionMismatch { .. })
+            decode_signal(&encode_signal(&too_old).unwrap()),
+            Err(ProtocolError::VersionMismatch { found, expected })
+                if found == MIN_PROTOCOL_VERSION - 1 && expected == MIN_PROTOCOL_VERSION
         ));
+
+        // An older peer inside the range, and a newer one, reach the caller to negotiate.
+        for version in [MIN_PROTOCOL_VERSION, PROTOCOL_VERSION + 3] {
+            let hello = SignalMessage::Hello {
+                version,
+                peer_id: [1; 32],
+                nonce: [2; 32],
+                mode: ConnectMode::Resume,
+            };
+            assert_eq!(decode_signal(&encode_signal(&hello).unwrap()).unwrap(), hello);
+        }
     }
 
     #[test]
@@ -1067,6 +1183,59 @@ mod tests {
         for message in messages {
             assert_eq!(decode(&encode(&message).unwrap()).unwrap(), message);
         }
+    }
+
+    #[test]
+    fn negotiates_the_highest_shared_version() {
+        assert_eq!(negotiate(PROTOCOL_VERSION), Some(PROTOCOL_VERSION));
+        assert_eq!(negotiate(17), Some(17));
+        assert_eq!(negotiate(PROTOCOL_VERSION + 5), Some(PROTOCOL_VERSION));
+        assert_eq!(negotiate(MIN_PROTOCOL_VERSION - 1), None);
+        assert!(supported(17) && supported(18) && !supported(16) && !supported(19));
+    }
+
+    #[test]
+    fn an_older_session_names_what_it_leaves_out() {
+        assert_eq!(features_after(17), vec!["controller rumble"]);
+        assert!(features_after(PROTOCOL_VERSION).is_empty());
+        for (since, _) in FEATURES_BY_VERSION {
+            assert!(*since > MIN_PROTOCOL_VERSION && *since <= PROTOCOL_VERSION);
+        }
+    }
+
+    #[test]
+    fn a_session_at_17_carries_no_rumble_and_reads_as_17() {
+        let rumble = ControlMessage::GamepadRumble {
+            pad: 0,
+            strong: 1,
+            weak: 1,
+            duration_ms: 10,
+        };
+        assert_eq!(encode_at(&rumble, 17).unwrap(), None);
+        assert!(encode_at(&rumble, 18).unwrap().is_some());
+
+        // A 17 frame, as a 0.40 peer sends it, decodes here.
+        let frame = encode_at(&ControlMessage::Ping, 17).unwrap().unwrap();
+        let envelope: Envelope = bincode::deserialize(&frame).unwrap();
+        assert_eq!(envelope.version, 17);
+        assert_eq!(decode(&frame).unwrap(), ControlMessage::Ping);
+        assert!(encode_at(&ControlMessage::Ping, 16).is_err());
+    }
+
+    #[test]
+    fn mismatch_says_which_side_to_update() {
+        let older = ProtocolError::VersionMismatch {
+            found: 16,
+            expected: 17,
+        }
+        .to_string();
+        assert!(older.contains("older Windowcast") && older.contains("Update Windowcast on it"));
+        let newer = ProtocolError::VersionMismatch {
+            found: 25,
+            expected: 18,
+        }
+        .to_string();
+        assert!(newer.contains("needs a newer Windowcast") && newer.contains("on this device"));
     }
 
     #[test]

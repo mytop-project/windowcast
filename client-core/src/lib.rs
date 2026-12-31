@@ -47,8 +47,8 @@ use windowcast_transport::remote::{
     self, Answer, Directory, RemoteConfig, RemotePeers, Syncthing, CONNECT_WITHIN,
 };
 use windowcast_transport::{
-    connect, AudioPacket, AudioTrack, ClientCredential, RemoteAudio, RemoteTrack, RemoteWindow,
-    Session, TransportError, WindowFrame,
+    connect, connect_at, retry_version, AudioPacket, AudioTrack, ClientCredential, RemoteAudio,
+    RemoteTrack, RemoteWindow, Session, TransportError, WindowFrame,
 };
 
 /// Frames queued per window before the client is considered behind. When
@@ -381,25 +381,23 @@ impl Client {
     ) -> Result<windowcast_transport::Established, ClientError> {
         let identity = Arc::clone(&self.identity);
         self.runtime.block_on(async {
-            let stream = tokio::net::TcpStream::connect(address)
-                .await
-                .map_err(|e| ClientError::Unreachable(address.to_owned(), e))?;
-            *host_ip = stream.peer_addr().ok().map(|peer| peer.ip());
-            // A host on this device is reached over loopback alone.
-            let local = stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback());
-            let session = if local {
-                Session::local_only().await?
-            } else {
-                Session::new().await?
-            };
-            if let Some(ip) = *host_ip {
-                session.set_dialed_address(ip);
+            let mut offered = windowcast_protocol::PROTOCOL_VERSION;
+            loop {
+                let (stream, session) = dial(address, host_ip).await?;
+                let credential = match pin {
+                    Some(pin) => ClientCredential::Pin(pin),
+                    None => ClientCredential::Pinned(trusted),
+                };
+                match connect_at(stream, session, &identity, credential, offered).await {
+                    Ok(established) => return Ok(established),
+                    // An older host that speaks only one version refused the
+                    // offer: once more at its version (mytop-project/tracker#1035).
+                    Err(e) => match retry_version(&e, offered) {
+                        Some(version) => offered = version,
+                        None => return Err::<_, ClientError>(e.into()),
+                    },
+                }
             }
-            let credential = match pin {
-                Some(pin) => ClientCredential::Pin(pin),
-                None => ClientCredential::Pinned(trusted),
-            };
-            Ok::<_, ClientError>(connect(stream, session, &identity, credential).await?)
         })
     }
 
@@ -463,30 +461,24 @@ impl Client {
         let make = |offer: &AccountOffer| sign_in.credential(offer);
         let mut host_ip = None;
         let established = self.runtime.block_on(async {
-            let stream = tokio::net::TcpStream::connect(address)
-                .await
-                .map_err(|e| ClientError::Unreachable(address.to_owned(), e))?;
-            host_ip = stream.peer_addr().ok().map(|peer| peer.ip());
-            let local = stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback());
-            let session = if local {
-                Session::local_only().await?
-            } else {
-                Session::new().await?
-            };
-            if let Some(ip) = host_ip {
-                session.set_dialed_address(ip);
-            }
-            let credential = ClientCredential::Account {
-                trusted: &trusted,
-                accept,
-                credential: &make,
-            };
-            match connect(stream, session, &identity, credential).await {
-                Ok(established) => Ok(established),
-                Err(TransportError::HostNotTrusted(host)) => {
-                    Err(ClientError::HostNotTrusted(host.to_hex()))
+            let mut offered = windowcast_protocol::PROTOCOL_VERSION;
+            loop {
+                let (stream, session) = dial(address, &mut host_ip).await?;
+                let credential = ClientCredential::Account {
+                    trusted: &trusted,
+                    accept,
+                    credential: &make,
+                };
+                match connect_at(stream, session, &identity, credential, offered).await {
+                    Ok(established) => return Ok(established),
+                    Err(TransportError::HostNotTrusted(host)) => {
+                        return Err(ClientError::HostNotTrusted(host.to_hex()))
+                    }
+                    Err(e) => match retry_version(&e, offered) {
+                        Some(version) => offered = version,
+                        None => return Err(e.into()),
+                    },
                 }
-                Err(e) => Err(e.into()),
             }
         })?;
         if established.signed_in {
@@ -624,6 +616,29 @@ impl Client {
         trust.save(&self.trust_path)?;
         Ok(())
     }
+}
+
+/// Dials a host's signaling at `address` and makes the session for it: one
+/// bound to loopback alone for a host on this device. Records the host's
+/// address in `host_ip`.
+async fn dial(
+    address: &str,
+    host_ip: &mut Option<std::net::IpAddr>,
+) -> Result<(tokio::net::TcpStream, Session), ClientError> {
+    let stream = tokio::net::TcpStream::connect(address)
+        .await
+        .map_err(|e| ClientError::Unreachable(address.to_owned(), e))?;
+    *host_ip = stream.peer_addr().ok().map(|peer| peer.ip());
+    let local = stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback());
+    let session = if local {
+        Session::local_only().await?
+    } else {
+        Session::new().await?
+    };
+    if let Some(ip) = *host_ip {
+        session.set_dialed_address(ip);
+    }
+    Ok((stream, session))
 }
 
 /// Something that happened on a session. Serialized as JSON for the C
@@ -1107,6 +1122,20 @@ impl ClientSession {
     /// The host's identity.
     pub fn host_id(&self) -> &str {
         &self.host
+    }
+
+    /// The protocol version this session runs at: the highest this build
+    /// and the host both speak (mytop-project/tracker#1035).
+    pub fn protocol_version(&self) -> u16 {
+        self.session.protocol_version()
+    }
+
+    /// What the host's older Windowcast leaves out of this session, for the
+    /// connection's details line ("Some features are off because HOST runs
+    /// an older Windowcast: controller rumble."). Empty when the host
+    /// speaks this build's newest protocol.
+    pub fn features_off(&self) -> Vec<&'static str> {
+        windowcast_protocol::features_after(self.protocol_version())
     }
 
     /// Whether this connection paired by PIN (the host is now pinned).

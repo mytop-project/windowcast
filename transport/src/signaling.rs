@@ -122,6 +122,10 @@ pub struct Established {
 }
 
 struct Hello {
+    /// The client's: the newest protocol it speaks. The host's: the version
+    /// the session runs at ([`windowcast_protocol::negotiate`]), or, with a
+    /// zeroed `peer`, the host's own newest when it refuses the client's.
+    version: u16,
     peer: PeerId,
     nonce: [u8; 32],
     mode: ConnectMode,
@@ -143,8 +147,15 @@ impl Hello {
 }
 
 /// Client side. `session` is a fresh [`Session`] (with or without a relay).
+/// Offers the newest protocol this build speaks; the session runs at the
+/// highest version both sides speak ([`Session::protocol_version`]).
+///
+/// An older host that refuses that offer (one that only speaks a single
+/// version) answers with its own version: this fails with
+/// [`retry_version`] giving it, and the caller dials again and calls
+/// [`connect_at`] with it.
 pub async fn connect<S>(
-    mut stream: S,
+    stream: S,
     session: Session,
     identity: &Identity,
     credential: ClientCredential<'_>,
@@ -152,9 +163,37 @@ pub async fn connect<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    connect_at(stream, session, identity, credential, PROTOCOL_VERSION).await
+}
+
+/// The protocol version to dial again with, after [`connect`] failed
+/// because an older host that speaks only that version refused the offer.
+/// `None` for any other failure, including a host outside this build's
+/// range.
+pub fn retry_version(error: &TransportError, offered: u16) -> Option<u16> {
+    match error {
+        TransportError::Protocol(windowcast_protocol::ProtocolError::VersionMismatch {
+            found,
+            ..
+        }) if *found < offered => windowcast_protocol::negotiate(*found),
+        _ => None,
+    }
+}
+
+/// [`connect`] offering protocol `version` (at most [`PROTOCOL_VERSION`]).
+pub async fn connect_at<S>(
+    mut stream: S,
+    session: Session,
+    identity: &Identity,
+    credential: ClientCredential<'_>,
+    version: u16,
+) -> Result<Established, TransportError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        connect_inner(&mut stream, &session, identity, credential),
+        connect_inner(&mut stream, &session, identity, credential, version.min(PROTOCOL_VERSION)),
     )
     .await
     .map_err(|_| TransportError::Timeout)?
@@ -180,6 +219,7 @@ where
 {
     tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
         let client = Hello {
+            version: PROTOCOL_VERSION,
             peer: identity.peer_id(),
             nonce: exchange::fresh_nonce(),
             mode: ConnectMode::Account,
@@ -230,6 +270,7 @@ async fn connect_inner<S>(
     session: &Session,
     identity: &Identity,
     credential: ClientCredential<'_>,
+    offered: u16,
 ) -> Result<(PeerId, bool, bool), TransportError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -240,12 +281,14 @@ where
         ClientCredential::Account { .. } => ConnectMode::Account,
     };
     let client = Hello {
+        version: offered,
         peer: identity.peer_id(),
         nonce: exchange::fresh_nonce(),
         mode,
     };
     write_hello(stream, &client).await?;
     let host = read_hello(stream).await?;
+    session.set_protocol_version(host_version(&host, offered)?);
     if let ClientCredential::Pinned(trusted) = credential {
         if !trusted.is_pinned(&host.peer) {
             return Err(TransportError::UnknownPeer);
@@ -351,6 +394,7 @@ where
             let _ = write_hello(
                 stream,
                 &Hello {
+                    version: PROTOCOL_VERSION,
                     peer: PeerId([0; 32]),
                     nonce: [0; 32],
                     mode: ConnectMode::Resume,
@@ -361,6 +405,10 @@ where
         }
         result => result?,
     };
+    // decode_signal refused a client older than the minimum; any other is met
+    // at the highest version both speak (mytop-project/tracker#1035).
+    let version = windowcast_protocol::negotiate(client.version).unwrap_or(PROTOCOL_VERSION);
+    session.set_protocol_version(version);
     match client.mode {
         ConnectMode::Account if credential.accounts.is_none() => {
             reject(stream, "sign-in is not open on this host").await;
@@ -377,6 +425,7 @@ where
         _ => {}
     }
     let host = Hello {
+        version,
         peer: identity.peer_id(),
         nonce: exchange::fresh_nonce(),
         mode: client.mode,
@@ -618,6 +667,28 @@ where
     Ok(sdp)
 }
 
+/// The version the host's Hello settles, for a client that offered
+/// `offered`. A host that refused the offer answers with a zeroed identity
+/// and its own version (since 0.40): older than the offer but within this
+/// build's range, the client dials again at it ([`retry_version`]);
+/// newer than this build speaks, the client has to update.
+fn host_version(host: &Hello, offered: u16) -> Result<u16, TransportError> {
+    use windowcast_protocol::{negotiate, ProtocolError};
+    let refused = host.peer == PeerId([0; 32]);
+    if !refused && host.version <= offered && negotiate(host.version) == Some(host.version) {
+        return Ok(host.version);
+    }
+    let expected = if host.version > PROTOCOL_VERSION {
+        PROTOCOL_VERSION
+    } else {
+        offered
+    };
+    Err(TransportError::Protocol(ProtocolError::VersionMismatch {
+        found: host.version,
+        expected,
+    }))
+}
+
 async fn write_hello<S: AsyncWrite + Unpin>(
     stream: &mut S,
     hello: &Hello,
@@ -625,7 +696,7 @@ async fn write_hello<S: AsyncWrite + Unpin>(
     write_message(
         stream,
         &SignalMessage::Hello {
-            version: PROTOCOL_VERSION,
+            version: hello.version,
             peer_id: hello.peer.0,
             nonce: hello.nonce,
             mode: hello.mode,
@@ -637,11 +708,12 @@ async fn write_hello<S: AsyncWrite + Unpin>(
 async fn read_hello<S: AsyncRead + Unpin>(stream: &mut S) -> Result<Hello, TransportError> {
     match read_message(stream).await? {
         SignalMessage::Hello {
+            version,
             peer_id,
             nonce,
             mode,
-            ..
         } => Ok(Hello {
+            version,
             peer: PeerId(peer_id),
             nonce,
             mode,

@@ -31,6 +31,7 @@ pub mod remote;
 pub mod signaling;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -47,12 +48,15 @@ use webrtc::peer_connection::{
     RTCConfigurationBuilder, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState,
     RTCSessionDescription,
 };
-use windowcast_protocol::{ControlMessage, SdpKind, StreamTarget, VideoCodec, WindowId};
+use windowcast_protocol::{
+    ControlMessage, SdpKind, StreamTarget, VideoCodec, WindowId, PROTOCOL_VERSION,
+};
 
 pub use audio::{AudioPacket, AudioTrack, RemoteAudio};
 pub use media::{is_keyframe, Reception, RemoteWindow, WindowFrame, WindowTrack};
 pub use signaling::{
-    accept, connect, sign_in_offer, AccountGate, ClientCredential, Established, HostCredential,
+    accept, connect, connect_at, retry_version, sign_in_offer, AccountGate, ClientCredential,
+    Established, HostCredential,
 };
 
 /// Label of the control data channel. Pre-negotiated with this id on both
@@ -182,6 +186,9 @@ pub struct Session {
     /// A session over a tunnel ([`Session::over_conduit`]): the loopback
     /// socket that stands in for the peer.
     bridge: Option<conduit::Bridge>,
+    /// The protocol version signaling negotiated with the peer
+    /// (mytop-project/tracker#1035); [`PROTOCOL_VERSION`] until then.
+    protocol: Arc<AtomicU16>,
 }
 
 /// A track the host attached: a window's video or its audio.
@@ -310,6 +317,7 @@ impl Session {
         let (inbound_tx, inbound) = mpsc::unbounded_channel();
         let pending_answer: PendingAnswer = Arc::new(std::sync::Mutex::new(None));
         let ended_windows: EndedWindows = Arc::default();
+        let protocol = Arc::new(AtomicU16::new(PROTOCOL_VERSION));
         tokio::spawn(run_control_channel(
             Arc::clone(&control_channel),
             Arc::downgrade(&peer_connection),
@@ -320,6 +328,7 @@ impl Session {
                 pending_answer: Arc::clone(&pending_answer),
                 ended_windows: Arc::clone(&ended_windows),
                 bridge,
+                protocol: Arc::clone(&protocol),
             },
         ));
 
@@ -338,11 +347,27 @@ impl Session {
             audio: Mutex::new(HashMap::new()),
             dialed: std::sync::Mutex::new(None),
             bridge: None,
+            protocol,
         })
     }
 
+    /// Sends a control message at the session's protocol version. A message
+    /// newer than that version (an older peer, [`ControlMessage::since`]) is
+    /// left out, and this still returns `Ok`.
     pub async fn send_control(&self, message: &ControlMessage) -> Result<(), TransportError> {
-        send_on(&*self.control_channel, message).await
+        send_on(&*self.control_channel, message, self.protocol_version()).await
+    }
+
+    /// The protocol version this session runs at: the highest both peers
+    /// speak, settled by signaling ([`windowcast_protocol::negotiate`]).
+    /// Below [`PROTOCOL_VERSION`], the peer is older and the messages it
+    /// lacks are not exchanged.
+    pub fn protocol_version(&self) -> u16 {
+        self.protocol.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_protocol_version(&self, version: u16) {
+        self.protocol.store(version, Ordering::Relaxed);
     }
 
     /// The next control message from the peer. Renegotiation traffic is
@@ -634,8 +659,15 @@ impl Session {
 async fn send_on(
     channel: &dyn DataChannel,
     message: &ControlMessage,
+    version: u16,
 ) -> Result<(), TransportError> {
-    let bytes = windowcast_protocol::encode(message)?;
+    let Some(bytes) = windowcast_protocol::encode_at(message, version)? else {
+        tracing::debug!(
+            "not sending a protocol {} message to a protocol {version} peer",
+            message.since()
+        );
+        return Ok(());
+    };
     channel.send(BytesMut::from(&bytes[..])).await?;
     Ok(())
 }
@@ -647,6 +679,7 @@ struct Renegotiation {
     pending_answer: PendingAnswer,
     ended_windows: EndedWindows,
     bridge: Option<std::net::SocketAddr>,
+    protocol: Arc<AtomicU16>,
 }
 
 /// Drives the control channel: reports it open, answers renegotiation
@@ -667,6 +700,7 @@ async fn run_control_channel(
         pending_answer,
         ended_windows,
         bridge,
+        protocol,
     } = renegotiation;
     while let Some(event) = channel.poll().await {
         let data = match event {
@@ -697,7 +731,7 @@ async fn run_control_channel(
                     Some(bridge) => conduit::rewrite_candidates(&sdp, bridge),
                     None => sdp,
                 };
-                if let Err(e) = answer_renegotiation(&*pc, &*channel, sdp).await {
+                if let Err(e) = answer_renegotiation(&*pc, &*channel, sdp, protocol.load(Ordering::Relaxed)).await {
                     tracing::warn!("renegotiation answer failed: {e}");
                 }
             }
@@ -734,6 +768,7 @@ async fn answer_renegotiation(
     pc: &dyn PeerConnection,
     channel: &dyn DataChannel,
     offer: String,
+    version: u16,
 ) -> Result<(), TransportError> {
     pc.set_remote_description(RTCSessionDescription::offer(offer)?)
         .await?;
@@ -745,6 +780,7 @@ async fn answer_renegotiation(
             kind: SdpKind::Answer,
             sdp: answer.sdp,
         },
+        version,
     )
     .await
 }

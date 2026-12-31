@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Hosts and viewers negotiate the protocol version instead of requiring the same one (mytop-project/tracker#1035; the owner, 2026-12-31: "We need libraries to include a range of compatibility, not direct version ties"). A session runs at the highest version both sides speak, from `MIN_PROTOCOL_VERSION` (17) to `PROTOCOL_VERSION` (18), so a 0.41 viewer connects to a 0.40 host and the other way round, and Droidtop Agent, OniiDroid and Pythia no longer have to update together with a host. A message newer than the session's version is left out (`ControlMessage::since`, `encode_at`): a 17 client gets no rumble. A 0.40 host that refuses an 18 offer is dialled again at 17 (`connect_at`, `retry_version`; on the direct and sign-in paths). `Session::protocol_version`, `ClientSession::protocol_version` and `features_off` (C: `windowcast_session_protocol_version`, `windowcast_session_features_off`) say what an older host leaves out, for "Some features are off because HOST runs an older Windowcast: controller rumble." A peer outside the range is told which side to update: "The other device has an older Windowcast ... Update Windowcast on it to connect." or "The other device needs a newer Windowcast ... Update Windowcast on this device to connect."
+- `compat.toml` declares the protocol's current and minimum, which oniidroid-platforms' library spec check holds to its rules.
+
 ## [0.41.0] - 2026-12-31
 
 ### Added

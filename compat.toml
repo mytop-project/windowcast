@@ -1,0 +1,7 @@
+# What Windowcast promises about versions (mytop-project/tracker#1035). oniidroid-platforms' library-spec.yml checks
+# these against the last release: current never goes down, minimum never rises above the last release's current, and
+# raising minimum needs a breaking version whose CHANGELOG says which devices stop connecting.
+# Keep them equal to PROTOCOL_VERSION and MIN_PROTOCOL_VERSION in protocol/src/lib.rs.
+[protocols.windowcast]
+current = 18
+minimum = 17

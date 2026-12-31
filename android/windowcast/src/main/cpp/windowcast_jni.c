@@ -77,6 +77,18 @@ Java_dev_windowcast_Native_sessionPaired(JNIEnv *env, jclass cls, jlong session)
     return windowcast_session_host(SESSION(session), NULL, 0) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jint JNICALL
+Java_dev_windowcast_Native_sessionProtocolVersion(JNIEnv *env, jclass cls, jlong session) {
+    return (jint)windowcast_session_protocol_version(SESSION(session));
+}
+
+JNIEXPORT jstring JNICALL
+Java_dev_windowcast_Native_sessionFeaturesOff(JNIEnv *env, jclass cls, jlong session) {
+    char off[256] = {0};
+    windowcast_session_features_off(SESSION(session), off, sizeof off);
+    return (*env)->NewStringUTF(env, off);
+}
+
 JNIEXPORT jlong JNICALL
 Java_dev_windowcast_Native_requestWindows(JNIEnv *env, jclass cls, jlong session) {
     return windowcast_session_request_windows(SESSION(session));

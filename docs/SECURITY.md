@@ -49,7 +49,14 @@ the next one as one exchange over any byte stream (a LAN TCP socket today):
 
 1. Both sides send `Hello`: protocol version, persistent Ed25519 public
    key, a fresh 32-byte nonce, and the client's mode (`Pair`, `Resume` or
-   `Account`).
+   `Account`). The client sends the newest version it speaks; the host
+   answers with the version the session runs at, the highest both speak
+   and at least `MIN_PROTOCOL_VERSION`, or refuses with a zeroed key and
+   its own newest. The version is not in the signed transcript (17 peers
+   would not read one that is), so a tampered version can only move the
+   session to another version both speak: it can turn features off, never
+   weaken the handshake. A version with a security weakness therefore has
+   to fall below `MIN_PROTOCOL_VERSION`.
 2. `Pair` only: one SPAKE2 message each way, seeded with the PIN.
    `Account` only: the host's signed sign-in offer with a fresh HPKE key,
    and the client's credential sealed to it, sent only to a host key the

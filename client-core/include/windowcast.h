@@ -64,6 +64,13 @@ WindowcastSession *windowcast_connect_away(const WindowcastClient *client, const
 void windowcast_session_free(WindowcastSession *session);
 /* The host's identity; returns 1 if this connection paired by PIN. */
 int32_t windowcast_session_host(const WindowcastSession *session, char *out, size_t cap);
+/* The protocol version the session runs at: the highest this library and
+ * the host both speak (an older host still connects). */
+uint32_t windowcast_session_protocol_version(const WindowcastSession *session);
+/* What the host's older Windowcast leaves out of this session, comma
+ * separated, for "Some features are off because HOST runs an older
+ * Windowcast: ...". Returns how many; 0 and empty when nothing is off. */
+int32_t windowcast_session_features_off(const WindowcastSession *session, char *out, size_t cap);
 
 /* Asks for the window list; it arrives as a "windows" event. */
 int64_t windowcast_session_request_windows(const WindowcastSession *session);
