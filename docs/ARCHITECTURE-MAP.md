@@ -19,6 +19,7 @@ disagree, the code is right.
 | `rendezvous`, `discovery` | Away-from-LAN addresses; LAN beacons and Wake-on-LAN. Addresses only, never session bytes. | Trust: a beacon is never trusted. |
 | `host-core` (crate `windowcast-host`) | Everything a host does that is not OS-specific: the `WindowSource` trait, `run`, `HostControl`, PIN lockout, the trusted-client list, accounts, per-peer decisions, stream start and stop, backend and codec choice, adaptive quality, compatibility mode, remote reach, files, watch, chat. | Capture and injection. |
 | `agent-linux`, `agent-windows`, `agent-android`, `agent-macos` | An implementation of `WindowSource` for one OS. | Pairing, sessions. |
+| `ffmpeg` (crate `windowcast-ffmpeg`) | GPU H.264 encoders (NVENC, VA-API, AMF) through an FFmpeg loaded at run time; its API is `ffmpeg/API.md`. | Choosing an encoder (`agent-linux::encode` does), linking FFmpeg. |
 | `client-core` | The client's C interface; frames out, input in. | Presenting. |
 | `client-windows` | Media Foundation decode into D3D11, a native window per stream, WASAPI audio, input capture. Also a Wayland client (`linux.rs`). | Pairing, transport. |
 | `app` | The reference application: egui host and client roles (`gui.rs`, `host.rs`, `client.rs`). | The library. |
