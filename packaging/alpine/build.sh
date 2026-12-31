@@ -16,9 +16,15 @@ chown -R builder:builder /home/builder/local
 su builder -c 'abuild-keygen -an'
 # abuild signs the local repository index with this key and checks it
 # against /etc/apk/keys, so the throwaway key must be trusted there.
-cp /home/builder/.abuild/*.rsa.pub /etc/apk/keys/
+# Newer abuild keeps it in ~/.config/abuild, older in ~/.abuild.
+pubkey=
+for key in /home/builder/.config/abuild/*.rsa.pub /home/builder/.abuild/*.rsa.pub; do
+    [ -f "$key" ] && pubkey=$key && break
+done
+: "${pubkey:?abuild-keygen left no public key}"
+cp "$pubkey" /etc/apk/keys/
 su builder -c 'abuild checksum && abuild'
 cp /home/builder/packages/local/"$(apk --print-arch)"/*.apk /out/
-cp /home/builder/.abuild/*.rsa.pub /out/
+cp "$pubkey" /out/
 cp fixture/windowcast-testhost /fixture/
 cp APKBUILD /out/
