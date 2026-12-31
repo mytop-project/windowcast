@@ -157,7 +157,7 @@ pub fn probe(backend: Backend, ffmpeg_source: &str) -> Result<(), String> {
     let mut engine = open_gpu(backend, ffmpeg_source, SIZE, rate)?;
     let mut data = vec![0u8; SIZE.0 * SIZE.1 * 4];
     for frame in 0..TRIES {
-        for (i, pixel) in data.chunks_exact_mut(4).enumerate() {
+        for (i, pixel) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let lit = (i % SIZE.0 + frame * 16) % SIZE.0 < 32;
             pixel.copy_from_slice(if lit {
                 &[235, 235, 235, 255]
