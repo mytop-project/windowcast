@@ -593,7 +593,7 @@ mod tests {
 
         let trust_path = dir.join("trust");
         let mut trust = TrustStore::load(&trust_path).unwrap();
-        trust.pin(&b.peer_id());
+        trust.pin(b.peer_id());
         trust.save(&trust_path).unwrap();
         assert!(TrustStore::load(&trust_path)
             .unwrap()
