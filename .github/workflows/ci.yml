@@ -232,14 +232,14 @@ jobs:
       - name: Test the agent
         run: cargo test -p windowcast-agent-macos
 
-      - name: Clippy
-        run: cargo clippy -p windowcast-agent-macos --all-targets -- -D warnings
-
       - name: The agent starts and reports its permission
         run: |
           set -o pipefail
           cargo run -q -p windowcast-agent-macos -- --check | tee check.out
           grep -q '^screen recording permission: ' check.out
+
+      - name: Clippy
+        run: cargo clippy -p windowcast-agent-macos --all-targets -- -D warnings
 
   linux-sway:
     needs: resolve

@@ -104,6 +104,7 @@ pub(crate) fn parse_getmac(text: &str) -> Vec<[u8; 6]> {
 }
 
 /// `aa:bb:cc:dd:ee:ff` or `AA-BB-CC-DD-EE-FF`; not all zeros, not a multicast address.
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) fn parse(text: &str) -> Option<[u8; 6]> {
     let mac = crate::wake::parse_mac(text).ok()?;
     (mac != [0; 6] && mac[0] & 1 == 0).then_some(mac)
