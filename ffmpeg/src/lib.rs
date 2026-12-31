@@ -86,7 +86,9 @@ impl Backend {
 
     /// The options for interactive streaming: constrained baseline (what
     /// every client decodes, as the Windows host sends), no B-frames, one
-    /// frame in flight, a keyframe on request.
+    /// frame in flight, a keyframe on request. Read only by the FFmpeg
+    /// loader, which a build without headers lacks.
+    #[cfg_attr(not(ffmpeg), allow(dead_code))]
     fn options(self, settings: &Settings) -> Vec<(&'static str, String)> {
         let gop = (settings.fps * 2).max(1).to_string();
         let bitrate = settings.bitrate.to_string();

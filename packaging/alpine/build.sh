@@ -24,7 +24,11 @@ done
 : "${pubkey:?abuild-keygen left no public key}"
 cp "$pubkey" /etc/apk/keys/
 su builder -c 'abuild checksum && abuild'
-cp /home/builder/packages/local/"$(apk --print-arch)"/*.apk /out/
+# abuild's repository folder has moved between releases: take the apk
+# wherever this build put it.
+apks=$(find /home/builder -path "*/$(apk --print-arch)/windowcast-viewer-*.apk" -type f)
+[ -n "$apks" ] || { echo "abuild left no windowcast-viewer apk" >&2; exit 1; }
+for apk in $apks; do cp "$apk" /out/; done
 cp "$pubkey" /out/
 cp fixture/windowcast-testhost /fixture/
 cp APKBUILD /out/
