@@ -291,10 +291,14 @@ impl TrustStore {
 
     /// Every trusted peer.
     pub fn peers(&self) -> Vec<PeerId> {
-        read_buffer(|out, cap| unsafe { sys::onii_wc_trust_peers(self.0.as_ptr(), out, cap) })
-            .unwrap_or_default()
-            .chunks_exact(32)
-            .map(|c| PeerId(c.try_into().expect("chunks of 32")))
+        let bytes =
+            read_buffer(|out, cap| unsafe { sys::onii_wc_trust_peers(self.0.as_ptr(), out, cap) })
+                .unwrap_or_default();
+        bytes
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(|c| PeerId(*c))
             .collect()
     }
 
