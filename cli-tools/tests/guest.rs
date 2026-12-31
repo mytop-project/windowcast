@@ -30,9 +30,12 @@ use windowcast_protocol::{InputEvent, VideoCodec, WindowId, WindowInfo};
 const WAIT: Duration = Duration::from_secs(20);
 const APP: &str = "windowcast.testpattern";
 
+/// The input a guest host was given, with the window that had focus.
+type Inputs = Arc<Mutex<Vec<(InputEvent, Option<WindowId>)>>>;
+
 /// The tone host, recording the input it is given.
 struct Guest {
-    inputs: Arc<Mutex<Vec<(InputEvent, Option<WindowId>)>>>,
+    inputs: Inputs,
     accepts_input: bool,
 }
 
@@ -64,7 +67,7 @@ struct Rig {
     host: PeerId,
     client: Client,
     viewer: PeerId,
-    inputs: Arc<Mutex<Vec<(InputEvent, Option<WindowId>)>>>,
+    inputs: Inputs,
     // Last: fields drop in order, so the directories outlive the runtime,
     // host and client that use them.
     _dirs: [TempDir; 2],
@@ -234,7 +237,9 @@ fn play(session: &ClientSession, count: u64) -> Playback<Vec<u8>> {
 /// left channel in the second half (clear of the codec's start).
 fn peak_and_hz(pcm: &[u8]) -> (i32, f64) {
     let left: Vec<i16> = pcm
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|f| i16::from_le_bytes([f[0], f[1]]))
         .collect();
     let tail = &left[left.len() / 2..];
